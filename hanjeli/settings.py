@@ -37,6 +37,7 @@ INSTALLED_APPS = [
     'mqtt_receiver',
     'admin.apps.AdminConfig',
     'prediktor',
+    'penyiraman',
 ]
 
 MIDDLEWARE = [
@@ -114,3 +115,16 @@ DEFAULT_AUTO_FIELD = 'django.db.models.BigAutoField'
 
 MEDIA_URL = '/media/'
 MEDIA_ROOT = BASE_DIR / 'media'
+
+# Login dipakai halaman penyiraman (kendali perangkat).
+LOGIN_URL = '/django-admin/login/'
+
+# MQTT untuk publish perintah ke control box (lihat penyiraman/publisher.py).
+MQTT_BROKER_HOST = os.getenv('MQTT_BROKER_HOST', 'mqtt.sikc.net')
+MQTT_BROKER_PORT = int(os.getenv('MQTT_BROKER_PORT', '1883'))
+MQTT_USERNAME = os.getenv('MQTT_USERNAME', '')
+MQTT_PASSWORD = os.getenv('MQTT_PASSWORD', '')
+MQTT_USE_TLS = os.getenv('MQTT_USE_TLS', 'false').lower() == 'true'
+# Saklar pengaman: selama False, perintah hanya dicatat (dry-run) dan tidak
+# dikirim ke perangkat. Set MQTT_CONTROL_ENABLED=true untuk mengendalikan pompa.
+MQTT_CONTROL_ENABLED = os.getenv('MQTT_CONTROL_ENABLED', 'false').lower() == 'true'
