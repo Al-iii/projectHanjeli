@@ -1,12 +1,14 @@
 import json
+from datetime import datetime, timezone as datetime_timezone
 from types import SimpleNamespace
 
-from django.test import SimpleTestCase, TestCase, TransactionTestCase
+from django.test import Client, SimpleTestCase, TestCase, TransactionTestCase
 from django.urls import resolve, reverse
 
 from mqtt_receiver.models import Telemetry
 
 from .models import DataSoil, DataWeather, Device, Pot
+from .forms import PotForm
 from .views import klasifikasi_status_tanah
 
 
@@ -97,6 +99,151 @@ class SensorMonitoringTests(TestCase):
         self.assertTrue(Pot.objects.filter(pk="POT-NEW").exists())
         self.assertRedirects(self.client.post(delete_url), "/sensor/pot/")
         self.assertFalse(Pot.objects.filter(pk="POT-NEW").exists())
+
+
+class DeviceCrudTests(TestCase):
+    def setUp(self):
+        self.device = Device.objects.create(device_id="TEST-DEVICE")
+        self.edit_url = reverse("administrasi:device_update", args=[self.device.pk])
+        self.delete_url = reverse("administrasi:device_delete", args=[self.device.pk])
+
+    def test_create_edit_and_protected_identifier(self):
+        create_url = reverse("administrasi:device_create")
+        self.assertEqual(create_url, "/sensor/device/create/")
+        self.assertEqual(self.edit_url, "/sensor/device/TEST-DEVICE/edit/")
+        self.assertEqual(self.delete_url, "/sensor/device/TEST-DEVICE/delete/")
+        self.assertEqual(self.client.get(create_url).status_code, 200)
+        self.assertRedirects(self.client.post(create_url, {
+            "device_id": "TEST-NEW", "status_koneksi": "offline",
+        }), "/sensor/")
+        self.assertTrue(Device.objects.filter(pk="TEST-NEW").exists())
+        page = self.client.get(self.edit_url)
+        self.assertTrue(page.context["form"].fields["device_id"].disabled)
+        self.assertRedirects(self.client.post(self.edit_url, {
+            "device_id": "CHANGED-ID", "status_koneksi": "online",
+        }), "/sensor/")
+        self.device.refresh_from_db()
+        self.assertEqual(self.device.status_koneksi, "online")
+        self.assertFalse(Device.objects.filter(pk="CHANGED-ID").exists())
+
+    def test_invalid_and_duplicate_devices_are_not_created(self):
+        for device_id in ("TEST-DEVICE", "BAD/ID", "BAD ID", "BAD#ID", ""):
+            with self.subTest(device_id=device_id):
+                page = self.client.post(reverse("administrasi:device_create"), {
+                    "device_id": device_id, "status_koneksi": "offline",
+                })
+                self.assertEqual(page.status_code, 200)
+                self.assertIn("device_id", page.context["form"].errors)
+        self.assertEqual(Device.objects.count(), 1)
+        page = self.client.post(self.edit_url, {"status_koneksi": "invalid"})
+        self.assertIn("status_koneksi", page.context["form"].errors)
+
+    def test_delete_preserves_pots_and_history_but_removes_snapshots(self):
+        pot = Pot.objects.create(
+            kode_pot="TEST-POT", jenis_tanaman="Hanjeli", tanggal_tanam="2026-11-24",
+            fase_pertumbuhan="Bibit", device_terpasang=self.device,
+        )
+        DataWeather.objects.create(device=self.device, temp=25)
+        DataSoil.objects.create(device=self.device, address=18, adc=1500)
+        reading = Telemetry.objects.create(device_id=self.device.pk, soil_adc=1500)
+        self.assertContains(self.client.get(self.delete_url), "Riwayat pembacaan telemetry tetap disimpan.")
+        self.assertTrue(Device.objects.filter(pk=self.device.pk).exists())
+        self.assertEqual(self.client.delete(self.delete_url).status_code, 405)
+        self.assertRedirects(self.client.post(self.delete_url), "/sensor/")
+        self.assertFalse(Device.objects.filter(pk=self.device.pk).exists())
+        pot.refresh_from_db()
+        self.assertIsNone(pot.device_terpasang_id)
+        self.assertFalse(DataWeather.objects.exists())
+        self.assertFalse(DataSoil.objects.exists())
+        self.assertTrue(Telemetry.objects.filter(pk=reading.pk).exists())
+        history = self.client.get("/sensor/data/").json()["sensor_history"]
+        self.assertEqual(history[0]["device_id"], "TEST-DEVICE")
+        self.assertEqual(history[0]["pots"], [])
+
+    def test_csrf_required_for_all_device_writes(self):
+        client = Client(enforce_csrf_checks=True)
+        for url in (reverse("administrasi:device_create"), self.edit_url, self.delete_url):
+            with self.subTest(url=url):
+                page = client.get(url)
+                self.assertContains(page, "csrfmiddlewaretoken")
+                self.assertEqual(client.post(url, {}).status_code, 403)
+        self.assertTrue(Device.objects.filter(pk=self.device.pk).exists())
+        token = client.cookies["csrftoken"].value
+        self.assertRedirects(client.post(self.delete_url, {"csrfmiddlewaretoken": token}), "/sensor/")
+
+    def test_missing_device_returns_404(self):
+        for name in ("device_update", "device_delete"):
+            url = reverse("administrasi:" + name, args=["MISSING"])
+            self.assertEqual(self.client.get(url).status_code, 404)
+            self.assertEqual(self.client.post(url).status_code, 404)
+
+    def test_initial_and_polling_links_and_latest_telemetry_time(self):
+        newest = Telemetry.objects.create(device_id=self.device.pk, soil_adc=1500)
+        older = Telemetry.objects.create(device_id=self.device.pk, soil_adc=1600)
+        Telemetry.objects.filter(pk=newest.pk).update(
+            received_at=datetime(2026, 11, 25, 3, 56, 49, tzinfo=datetime_timezone.utc),
+        )
+        Telemetry.objects.filter(pk=older.pk).update(
+            received_at=datetime(2026, 11, 24, 3, 56, 49, tzinfo=datetime_timezone.utc),
+        )
+        # Snapshot yang lebih baru tidak boleh menggantikan waktu telemetry.
+        DataWeather.objects.create(device=self.device, temp=25)
+        Device.objects.create(device_id="WITHOUT-TELEMETRY")
+        payload = self.client.get("/sensor/data/").json()
+        device, empty = payload["devices"]
+        self.assertEqual(device["last_seen"], "2026-11-25T10:56:49+07:00")
+        self.assertEqual(device["last_seen_label"], "25/11/2026 10:56:49 WIB")
+        self.assertEqual(device["edit_url"], self.edit_url)
+        self.assertEqual(device["delete_url"], self.delete_url)
+        self.assertIsNone(empty["last_seen"])
+        self.assertEqual(empty["last_seen_label"], "Belum ada telemetry")
+        page = self.client.get("/sensor/")
+        self.assertContains(page, 'href="/sensor/device/create/"')
+        self.assertContains(page, f'href="{self.edit_url}"')
+        self.assertContains(page, f'href="{self.delete_url}"')
+        self.assertContains(page, device["last_seen_label"])
+        self.assertEqual(page.context["devices"][0].last_seen.isoformat(), device["last_seen"])
+        self.assertNotContains(page, 'href="#"')
+
+
+class PotCodeValidationTests(TestCase):
+    def data(self, code):
+        return {
+            "kode_pot": code, "jenis_tanaman": "Hanjeli", "tanggal_tanam": "2026-11-24",
+            "fase_pertumbuhan": "Bibit", "device_terpasang": "", "keterangan": "",
+        }
+
+    def test_invalid_codes_are_rejected_without_saving(self):
+        for code in ("BAD/ID", "BAD ID", "BAD?ID", "BAD#ID", "BAD%2FID", "BAD\\ID", "POT.1", "PÖT", ""):
+            with self.subTest(code=code):
+                response = self.client.post(reverse("administrasi:pot_create"), self.data(code))
+                self.assertEqual(response.status_code, 200)
+                self.assertIn("kode_pot", response.context["form"].errors)
+        self.assertEqual(Pot.objects.count(), 0)
+
+    def test_valid_code_has_working_crud_urls(self):
+        self.assertRedirects(self.client.post(
+            reverse("administrasi:pot_create"), self.data("Pot-01_A"),
+        ), "/sensor/pot/")
+        for name in ("pot_update", "pot_delete"):
+            self.assertEqual(self.client.get(reverse("administrasi:" + name, args=["Pot-01_A"])).status_code, 200)
+
+    def test_legacy_pot_code_stays_locked_and_editable(self):
+        pot = Pot.objects.create(
+            kode_pot="POT 1", jenis_tanaman="Hanjeli", tanggal_tanam="2026-10-16",
+            fase_pertumbuhan="Bibit",
+        )
+        form = PotForm(instance=pot)
+        self.assertTrue(form.fields["kode_pot"].disabled)
+        data = self.data("FORGED/ID")
+        data["fase_pertumbuhan"] = "Vegetatif"
+        self.assertRedirects(self.client.post(
+            reverse("administrasi:pot_update", args=[pot.pk]), data,
+        ), "/sensor/pot/")
+        pot.refresh_from_db()
+        self.assertEqual(pot.kode_pot, "POT 1")
+        self.assertEqual(pot.fase_pertumbuhan, "Vegetatif")
+        self.assertEqual(Pot.objects.count(), 1)
 
 
 class WorkerHistoryIntegrationTests(TransactionTestCase):

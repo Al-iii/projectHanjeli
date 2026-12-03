@@ -57,7 +57,7 @@
             <h1 class="h3 fw-bold mb-1">Kelola Sensor</h1>
             <p class="text-secondary mb-0">Status perangkat dan pembacaan sensor terbaru.</p>
           </div>
-          <button class="btn btn-success rounded-3 px-3" type="button"><i class="bi bi-plus-lg me-1"></i>Tambah Perangkat</button>
+          <a href="{% url 'administrasi:device_create' %}" class="btn btn-success rounded-3 px-3"><i class="bi bi-plus-lg me-1"></i>Tambah Perangkat</a>
         </div>
 
         <!-- Ringkasan akan ikut disegarkan oleh endpoint JSON. -->
@@ -94,7 +94,7 @@
                 <th><i class="bi bi-thermometer-half text-danger metric-icon"></i>Suhu (°C)</th>
                 <th><i class="bi bi-droplet-half text-primary metric-icon"></i>Kelembaban (%)</th>
                 <th><i class="bi bi-leaf text-success metric-icon"></i>ADC Tanah</th><th>Status Tanah</th>
-                <th>Aksi</th>
+                <th>Telemetry Terakhir (WIB)</th><th>Aksi</th>
               </tr></thead>
               <tbody id="device-table-body">
                 {% for device in devices %}
@@ -106,9 +106,10 @@
                   <td>{% if device.weather and device.weather.rh is not None %}{{ device.weather.rh|floatformat:1 }}{% else %}<span class="text-secondary">—</span>{% endif %}</td>
                   <td>{% for soil in device.soil %}<span class="soil-chip"><i class="bi bi-geo me-1"></i>{{ soil.address }}: {% if soil.adc is not None %}{{ soil.adc }}{% else %}—{% endif %}</span>{% empty %}<span class="text-secondary">—</span>{% endfor %}</td>
                   <td><span class="soil-status-badge {% if device.status_tanah == 'Kering' %}soil-dry{% elif device.status_tanah == 'Normal' %}soil-normal{% elif device.status_tanah == 'Basah' %}soil-wet{% else %}soil-no-data{% endif %}">{{ device.status_tanah }}</span></td>
-                  <td><a href="#" class="link-primary text-decoration-none me-2">Edit</a><a href="#" class="link-danger text-decoration-none">Hapus</a></td>
+                  <td class="text-nowrap">{{ device.last_seen_label }}</td>
+                  <td><a href="{{ device.edit_url }}" class="link-primary text-decoration-none me-2">Edit</a><a href="{{ device.delete_url }}" class="link-danger text-decoration-none">Hapus</a></td>
                 </tr>
-                {% empty %}<tr><td colspan="8" class="text-center text-secondary py-5"><i class="bi bi-inbox fs-3 d-block mb-2"></i>Belum ada data perangkat.</td></tr>{% endfor %}
+                {% empty %}<tr><td colspan="9" class="text-center text-secondary py-5"><i class="bi bi-inbox fs-3 d-block mb-2"></i>Belum ada data perangkat.</td></tr>{% endfor %}
               </tbody>
             </table>
           </div>
@@ -171,7 +172,7 @@
         if (!devices.length) {
           const row = document.createElement("tr");
           const cell = makeCell(row, "Belum ada data perangkat.", "text-center text-secondary py-5");
-          cell.colSpan = 8;
+          cell.colSpan = 9;
           tableBody.appendChild(row);
           return;
         }
@@ -228,13 +229,15 @@
           soilStatusCell.appendChild(soilStatusBadge);
           row.appendChild(soilStatusCell);
 
+          makeCell(row, device.last_seen_label, "text-nowrap");
+
           const actionCell = document.createElement("td");
           const editLink = document.createElement("a");
-          editLink.href = "#";
+          editLink.href = device.edit_url;
           editLink.className = "link-primary text-decoration-none me-2";
           editLink.textContent = "Edit";
           const deleteLink = document.createElement("a");
-          deleteLink.href = "#";
+          deleteLink.href = device.delete_url;
           deleteLink.className = "link-danger text-decoration-none";
           deleteLink.textContent = "Hapus";
           actionCell.append(editLink, deleteLink);
@@ -294,7 +297,7 @@
           setText(document.getElementById("summary-online"), data.summary.online);
           setText(document.getElementById("summary-offline"), data.summary.offline);
           setText(document.getElementById("table-count"), `${data.summary.total} perangkat`);
-          setText(refreshStatus, `Data diperbarui ${new Date().toLocaleTimeString("id-ID")}`);
+          setText(refreshStatus, `Polling browser terakhir ${new Date().toLocaleTimeString("id-ID")}. Waktu pembacaan sensor ada pada kolom Telemetry Terakhir (WIB).`);
         } catch (error) {
           console.error("Gagal memperbarui data sensor:", error);
           setText(refreshStatus, "Pembaruan gagal. Mencoba kembali secara otomatis.");

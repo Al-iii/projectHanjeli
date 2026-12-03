@@ -2,15 +2,18 @@
 """View dashboard Modul Administrasi Smart Agriculture."""
 
 import math
+from zoneinfo import ZoneInfo
 
-from django.db.models import Prefetch
+from django.db.models import Max, Prefetch
 from django.http import JsonResponse
 from django.shortcuts import render, get_object_or_404, redirect
+from django.urls import reverse
 from django.utils import timezone
 from django.views.decorators.cache import never_cache
+from django.views.decorators.http import require_http_methods
 
 from .models import DataSoil, DataWeather, Device, Pot
-from .forms import PotForm
+from .forms import DeviceForm, PotForm
 
 from mqtt_receiver.models import Telemetry
 
@@ -71,10 +74,27 @@ def _get_devices_with_latest_data():
         )
     )
 
+    latest_telemetry = {
+        row["device_id"]: row["last_seen"]
+        for row in Telemetry.objects.filter(
+            device_id__in=[device.pk for device in devices]
+        ).order_by().values("device_id").annotate(last_seen=Max("received_at"))
+    }
     for device in devices:
         device.weather = device.weather_terbaru[0] if device.weather_terbaru else None
         device.soil = device.soil_terbaru
         device.status_tanah = _klasifikasi_status_perangkat(device.soil)
+        received_at = latest_telemetry.get(device.pk)
+        device.last_seen = (
+            timezone.localtime(received_at, ZoneInfo("Asia/Jakarta"))
+            if received_at else None
+        )
+        device.last_seen_label = (
+            device.last_seen.strftime("%d/%m/%Y %H:%M:%S WIB")
+            if device.last_seen else "Belum ada telemetry"
+        )
+        device.edit_url = reverse("administrasi:device_update", args=[device.pk])
+        device.delete_url = reverse("administrasi:device_delete", args=[device.pk])
 
     return devices
 
@@ -143,6 +163,10 @@ def data_sensor_json(request):
             {
                 "device_id": device.device_id,
                 "status_koneksi": device.status_koneksi,
+                "last_seen": device.last_seen.isoformat() if device.last_seen else None,
+                "last_seen_label": device.last_seen_label,
+                "edit_url": device.edit_url,
+                "delete_url": device.delete_url,
                 "weather": (
                     {
                         "temp": device.weather.temp,
@@ -175,6 +199,50 @@ def data_sensor_json(request):
 
     payload.update(_get_sensor_history())
     return JsonResponse(payload)
+
+# ==========================================
+# KELOLA PERANGKAT
+# ==========================================
+
+@require_http_methods(["GET", "POST"])
+def device_create(request):
+    form = DeviceForm(request.POST if request.method == "POST" else None)
+    if request.method == "POST" and form.is_valid():
+        form.save()
+        return redirect("administrasi:kelola_sensor")
+    return render(request, "administrasi/device_form.html", {
+        "form": form, "judul": "Tambah Perangkat",
+    })
+
+
+@require_http_methods(["GET", "POST"])
+def device_update(request, device_id):
+    device = get_object_or_404(Device, pk=device_id)
+    form = DeviceForm(
+        request.POST if request.method == "POST" else None, instance=device,
+    )
+    if request.method == "POST" and form.is_valid():
+        form.save()
+        return redirect("administrasi:kelola_sensor")
+    return render(request, "administrasi/device_form.html", {
+        "form": form, "judul": "Edit Perangkat",
+    })
+
+
+@require_http_methods(["GET", "POST"])
+def device_delete(request, device_id):
+    device = get_object_or_404(Device, pk=device_id)
+    if request.method == "POST":
+        # ORM melepas pot (SET_NULL) dan menghapus snapshot (CASCADE).
+        # Telemetry memakai identifier teks, sehingga riwayat tetap tersimpan.
+        device.delete()
+        return redirect("administrasi:kelola_sensor")
+    return render(request, "administrasi/device_confirm_delete.html", {
+        "device": device,
+        "pot_count": device.pots.count(),
+        "weather_count": device.weather_data.count(),
+        "soil_count": device.soil_data.count(),
+    })
 
 # ==========================================
 # KELOLA POT
