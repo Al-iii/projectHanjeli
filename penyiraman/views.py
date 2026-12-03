@@ -1,5 +1,6 @@
 """Halaman kelola penyiraman: parameter aturan firmware dan kendali pompa."""
 
+from django.conf import settings
 from django.contrib import messages
 from django.contrib.auth.decorators import login_required
 from django.core.exceptions import PermissionDenied
@@ -141,6 +142,7 @@ def detail(request, device_id):
         "form_pompa": form_pompa,
         "events": device.event_penyiraman.all()[:20],
         "perintah": device.perintah.select_related("user")[:20],
+        "kendali_aktif": getattr(settings, "MQTT_CONTROL_ENABLED", False),
     }
     return render(request, "penyiraman/detail.html", context)
 

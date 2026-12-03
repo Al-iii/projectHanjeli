@@ -249,6 +249,12 @@ class ViewTests(TestCase):
         self.assertEqual(page.context["form_config"].initial["soil_threshold"], 520)
         self.assertContains(page, 'value="520"')
 
+    def test_penanda_mode_kendali(self):
+        self.client.force_login(self.biasa)
+        self.assertContains(self.client.get(self.url), "Mode dry-run")
+        with self.settings(MQTT_CONTROL_ENABLED=True):
+            self.assertContains(self.client.get(self.url), "Kendali aktif")
+
     def test_non_staff_tidak_boleh_post(self):
         self.client.force_login(self.biasa)
         response = self.client.post(self.url, {"aksi": "pump_off"})
