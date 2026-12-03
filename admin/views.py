@@ -4,6 +4,7 @@
 import math
 from zoneinfo import ZoneInfo
 
+from django.core.paginator import Paginator
 from django.db.models import Max, Prefetch
 from django.http import JsonResponse
 from django.shortcuts import render, get_object_or_404, redirect
@@ -19,6 +20,11 @@ from mqtt_receiver.models import Telemetry
 
 ADC_KERING = 2500
 ADC_BASAH = 1200
+HISTORY_PAGE_SIZE = 10
+HISTORY_STATUS_CHOICES = (
+    ("all", "Semua"), ("kering", "Kering"),
+    ("normal", "Normal"), ("basah", "Basah"),
+)
 SOIL_CHANNELS = (17, 18, 19)
 SOIL_BADGE_CLASSES = {
     "Basah": "soil-wet",
@@ -103,9 +109,21 @@ def _get_devices_with_latest_data():
 
     return devices
 
-def _get_sensor_history():
-    """Riwayat memakai Telemetry, bukan snapshot yang terus ditimpa worker."""
-    history = list(Telemetry.objects.order_by("-received_at", "-pk")[:20])
+def _get_sensor_history(status="all", page=1):
+    """Filter seluruh riwayat ADC valid sebelum mengambil halaman aktif."""
+    active_status = (status or "all").strip().lower()
+    if active_status not in dict(HISTORY_STATUS_CHOICES):
+        active_status = "all"
+    readings = Telemetry.objects.filter(soil_adc__gte=0)
+    if active_status == "basah":
+        readings = readings.filter(soil_adc__lt=ADC_BASAH)
+    elif active_status == "normal":
+        readings = readings.filter(soil_adc__gte=ADC_BASAH, soil_adc__lte=ADC_KERING)
+    elif active_status == "kering":
+        readings = readings.filter(soil_adc__gt=ADC_KERING)
+    paginator = Paginator(readings.order_by("-received_at", "-pk"), HISTORY_PAGE_SIZE)
+    history_page = paginator.get_page(page)
+    history = list(history_page.object_list)
     pots_by_device = {}
     for device_id, kode_pot in Pot.objects.filter(
         device_terpasang_id__in={item.device_id for item in history}
@@ -113,6 +131,16 @@ def _get_sensor_history():
         pots_by_device.setdefault(device_id, []).append(kode_pot)
 
     return {
+        "pagination": {
+            "current_page": history_page.number,
+            "total_pages": paginator.num_pages,
+            "total_items": paginator.count,
+            "has_previous": history_page.has_previous(),
+            "has_next": history_page.has_next(),
+            "previous_page_number": history_page.previous_page_number() if history_page.has_previous() else None,
+            "next_page_number": history_page.next_page_number() if history_page.has_next() else None,
+            "active_status": active_status,
+        },
         "sensor_history": [
             {
                 "id": item.pk,
@@ -153,8 +181,9 @@ def kelola_sensor(request):
         "total_offline": total - online,
         "judul_halaman": "Kelola Sensor",
         "menu_aktif": "kelola_sensor",
+        "history_filters": HISTORY_STATUS_CHOICES,
     }
-    context.update(_get_sensor_history())
+    context.update(_get_sensor_history(request.GET.get("status"), request.GET.get("page")))
 
     return render(request, "administrasi/kelola_sensor.html", context)
 
@@ -202,7 +231,7 @@ def data_sensor_json(request):
         },
     }
 
-    payload.update(_get_sensor_history())
+    payload.update(_get_sensor_history(request.GET.get("status"), request.GET.get("page")))
     return JsonResponse(payload)
 
 # ==========================================

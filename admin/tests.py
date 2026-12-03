@@ -62,7 +62,7 @@ class SensorMonitoringTests(TestCase):
             with self.subTest(old_url=old_url):
                 self.assertEqual(self.client.get(old_url).status_code, 404)
 
-    def test_history_is_latest_twenty_and_polling_never_writes(self):
+    def test_history_is_paginated_and_polling_never_writes(self):
         DataWeather.objects.create(device=self.device, temp=25.2, rh=61.1, lux=0)
         DataSoil.objects.create(device=self.device, address=18, adc=386)
         for adc in range(21):
@@ -70,9 +70,19 @@ class SensorMonitoringTests(TestCase):
         response = self.client.get(reverse("administrasi:data_sensor_json"))
         data = response.json()
         self.assertIn("no-store", response.headers["Cache-Control"])
-        self.assertEqual(len(data["sensor_history"]), 20)
+        self.assertEqual(len(data["sensor_history"]), 10)
         self.assertEqual(data["sensor_history"][0]["adc"], 20)
-        self.assertEqual(data["sensor_history"][-1]["adc"], 1)
+        self.assertEqual(data["sensor_history"][-1]["adc"], 11)
+        self.assertEqual(data["pagination"], {
+            "current_page": 1, "total_pages": 3, "total_items": 21,
+            "has_previous": False, "has_next": True,
+            "previous_page_number": None, "next_page_number": 2, "active_status": "all",
+        })
+        second = self.client.get("/sensor/data/?page=2").json()
+        self.assertEqual([r["adc"] for r in second["sensor_history"]], list(range(10, 0, -1)))
+        last = self.client.get("/sensor/data/?page=3").json()
+        self.assertEqual([r["adc"] for r in last["sensor_history"]], [0])
+        self.assertFalse(last["pagination"]["has_next"])
         self.assertEqual(data["sensor_history"][0]["pots"], [self.pot.pk])
         self.assertEqual(data["sensor_history"][0]["status_tanah"], "Basah")
         self.assertEqual(data["devices"][0]["soil"], [{"address": 18, "adc": 386}])
@@ -80,6 +90,73 @@ class SensorMonitoringTests(TestCase):
         self.client.get(reverse("administrasi:data_sensor_json"))
         self.assertEqual(Telemetry.objects.count(), 21)
         self.assertContains(self.client.get("/sensor/"), "POT-TEST")
+
+    def test_status_filters_use_boundaries_and_exclude_invalid_adc(self):
+        for adc in (None, -1, 0, 1199, 1200, 2500, 2501):
+            self.reading(soil_adc=adc)
+        for status, values in (
+            ("basah", [1199, 0]), ("normal", [2500, 1200]), ("kering", [2501]),
+            ("all", [2501, 2500, 1200, 1199, 0]),
+        ):
+            with self.subTest(status=status):
+                query = {"status": status.upper(), "page": "1"}
+                response = self.client.get("/sensor/data/", query)
+                self.assertEqual(response.status_code, 200)
+                payload = response.json()
+                self.assertEqual([row["adc"] for row in payload["sensor_history"]], values)
+                self.assertEqual(payload["pagination"]["active_status"], status)
+                self.assertEqual(payload["pagination"]["total_items"], len(values))
+                page = self.client.get("/sensor/", query)
+                self.assertEqual(page.context["sensor_history"], payload["sensor_history"])
+                self.assertEqual(page.context["pagination"], payload["pagination"])
+                self.assertContains(page, 'id="history-filters"')
+                self.assertContains(page, 'id="history-pagination-data"')
+
+    def test_filter_applies_before_pagination_across_all_history(self):
+        dry_ids = [self.reading(soil_adc=2700).pk for _ in range(14)]
+        for _ in range(23):
+            self.reading(soil_adc=800)
+        baseline_devices = self.client.get("/sensor/data/").json()["devices"]
+        query = {"status": "kering", "page": 2}
+        response = self.client.get("/sensor/data/", query).json()
+        self.assertEqual(response["pagination"]["total_items"], 14)
+        self.assertEqual(response["pagination"]["current_page"], 2)
+        self.assertEqual(response["pagination"]["total_pages"], 2)
+        self.assertEqual([r["id"] for r in response["sensor_history"]], list(reversed(dry_ids[:4])))
+        self.assertEqual(response["devices"], baseline_devices)
+        self.reading(soil_adc=2800)
+        polled = self.client.get("/sensor/data/", query).json()
+        self.assertEqual(polled["pagination"]["current_page"], 2)
+        self.assertEqual(polled["pagination"]["active_status"], "kering")
+        self.assertEqual(polled["pagination"]["total_items"], 15)
+        self.assertEqual(len(polled["sensor_history"]), 5)
+
+    def test_invalid_pages_status_and_empty_results_are_safe(self):
+        for _ in range(11):
+            self.reading(soil_adc=1500)
+        for page_number, expected in (("bad", 1), ("", 1), ("99999", 2), ("0", 2), ("-1", 2)):
+            payload = self.client.get("/sensor/data/", {"status": "unknown", "page": page_number}).json()
+            self.assertEqual(payload["pagination"]["current_page"], expected)
+            self.assertEqual(payload["pagination"]["active_status"], "all")
+        payload = self.client.get("/sensor/data/?status=basah&page=99").json()
+        self.assertEqual(payload["sensor_history"], [])
+        self.assertEqual(payload["pagination"], {
+            "current_page": 1, "total_pages": 1, "total_items": 0,
+            "has_previous": False, "has_next": False,
+            "previous_page_number": None, "next_page_number": None, "active_status": "basah",
+        })
+
+    def test_equal_timestamps_have_stable_id_order(self):
+        ids = [self.reading(soil_adc=1500).pk for _ in range(12)]
+        Telemetry.objects.filter(pk__in=ids).update(
+            received_at=datetime(2026, 11, 25, tzinfo=datetime_timezone.utc),
+        )
+        first = self.client.get("/sensor/data/?status=normal&page=1").json()
+        second = self.client.get("/sensor/data/?status=normal&page=2").json()
+        self.assertEqual(
+            [row["id"] for row in first["sensor_history"] + second["sensor_history"]],
+            list(reversed(ids)),
+        )
 
     def test_existing_pot_crud_at_new_urls(self):
         data = {
