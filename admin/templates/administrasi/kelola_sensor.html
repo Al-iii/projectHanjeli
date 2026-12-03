@@ -30,7 +30,7 @@
     .soil-normal { background: #d9f4e5; color: #137341; }
     .soil-wet { background: #dbeafe; color: #175cd3; }
     .soil-no-data { background: #e9ecef; color: #58616a; }
-    .soil-chip { display: inline-block; margin: .12rem .15rem .12rem 0; padding: .28rem .5rem; border: 1px solid #dce5de; border-radius: .5rem; background: #f7faf8; color: #3e5145; font-size: .78rem; white-space: nowrap; }
+    .soil-chip { margin: .12rem .15rem .12rem 0; }
     .metric-icon { margin-right: .35rem; }
     @media (max-width: 767.98px) { #sidebar { min-height: auto; } }
   </style>
@@ -93,7 +93,7 @@
                 <th>No</th><th>Device ID</th><th>Status</th>
                 <th><i class="bi bi-thermometer-half text-danger metric-icon"></i>Suhu (°C)</th>
                 <th><i class="bi bi-droplet-half text-primary metric-icon"></i>Kelembaban (%)</th>
-                <th><i class="bi bi-leaf text-success metric-icon"></i>ADC Tanah</th><th>Status Tanah</th>
+                <th><i class="bi bi-leaf text-success metric-icon"></i>ADC Tanah / Status per Channel</th>
                 <th>Telemetry Terakhir (WIB)</th><th>Aksi</th>
               </tr></thead>
               <tbody id="device-table-body">
@@ -104,12 +104,11 @@
                   <td>{% if device.status_koneksi == 'online' %}<span class="status-badge status-online"><i class="bi bi-circle-fill small"></i>online</span>{% else %}<span class="status-badge status-offline"><i class="bi bi-circle-fill small"></i>offline</span>{% endif %}</td>
                   <td>{% if device.weather and device.weather.temp is not None %}{{ device.weather.temp|floatformat:1 }}{% else %}<span class="text-secondary">—</span>{% endif %}</td>
                   <td>{% if device.weather and device.weather.rh is not None %}{{ device.weather.rh|floatformat:1 }}{% else %}<span class="text-secondary">—</span>{% endif %}</td>
-                  <td>{% for soil in device.soil %}<span class="soil-chip"><i class="bi bi-geo me-1"></i>{{ soil.address }}: {% if soil.adc is not None %}{{ soil.adc }}{% else %}—{% endif %}</span>{% empty %}<span class="text-secondary">—</span>{% endfor %}</td>
-                  <td><span class="soil-status-badge {% if device.status_tanah == 'Kering' %}soil-dry{% elif device.status_tanah == 'Normal' %}soil-normal{% elif device.status_tanah == 'Basah' %}soil-wet{% else %}soil-no-data{% endif %}">{{ device.status_tanah }}</span></td>
+                  <td>{% for soil in device.soil_channels %}<span class="soil-chip soil-status-badge {{ soil.badge_class }}">{{ soil.channel }}: {{ soil.adc|default_if_none:"—" }}{% if soil.status %} ({{ soil.status }}){% endif %}</span>{% endfor %}</td>
                   <td class="text-nowrap">{{ device.last_seen_label }}</td>
                   <td><a href="{{ device.edit_url }}" class="link-primary text-decoration-none me-2">Edit</a><a href="{{ device.delete_url }}" class="link-danger text-decoration-none">Hapus</a></td>
                 </tr>
-                {% empty %}<tr><td colspan="9" class="text-center text-secondary py-5"><i class="bi bi-inbox fs-3 d-block mb-2"></i>Belum ada data perangkat.</td></tr>{% endfor %}
+                {% empty %}<tr><td colspan="8" class="text-center text-secondary py-5"><i class="bi bi-inbox fs-3 d-block mb-2"></i>Belum ada data perangkat.</td></tr>{% endfor %}
               </tbody>
             </table>
           </div>
@@ -172,7 +171,7 @@
         if (!devices.length) {
           const row = document.createElement("tr");
           const cell = makeCell(row, "Belum ada data perangkat.", "text-center text-secondary py-5");
-          cell.colSpan = 9;
+          cell.colSpan = 8;
           tableBody.appendChild(row);
           return;
         }
@@ -203,31 +202,15 @@
           makeCell(row, weather && weather.rh !== null ? Number(weather.rh).toFixed(1) : "—");
 
           const soilCell = document.createElement("td");
-          if (device.soil && device.soil.length) {
-            device.soil.forEach((node) => {
-              const chip = document.createElement("span");
-              chip.className = "soil-chip";
-              chip.textContent = `${node.address}: ${node.adc === null ? "—" : node.adc}`;
-              soilCell.appendChild(chip);
-            });
-          } else {
-            soilCell.textContent = "—";
-          }
+          (device.soil_channels || []).forEach((node) => {
+            const chip = document.createElement("span");
+            chip.className = `soil-chip soil-status-badge ${node.badge_class}`;
+            chip.textContent = node.status && node.adc != null
+              ? `${node.channel}: ${node.adc} (${node.status})`
+              : `${node.channel}: —`;
+            soilCell.appendChild(chip);
+          });
           row.appendChild(soilCell);
-
-          const soilStatusCell = document.createElement("td");
-          const soilStatusBadge = document.createElement("span");
-          const soilStatus = device.status_tanah || "Tidak Ada Data";
-          const soilStatusClasses = {
-            "Kering": "soil-dry",
-            "Normal": "soil-normal",
-            "Basah": "soil-wet",
-            "Tidak Ada Data": "soil-no-data"
-          };
-          soilStatusBadge.className = `soil-status-badge ${soilStatusClasses[soilStatus] || "soil-no-data"}`;
-          soilStatusBadge.textContent = soilStatus;
-          soilStatusCell.appendChild(soilStatusBadge);
-          row.appendChild(soilStatusCell);
 
           makeCell(row, device.last_seen_label, "text-nowrap");
 

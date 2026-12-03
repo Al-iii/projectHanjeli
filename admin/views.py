@@ -19,6 +19,12 @@ from mqtt_receiver.models import Telemetry
 
 ADC_KERING = 2500
 ADC_BASAH = 1200
+SOIL_CHANNELS = (17, 18, 19)
+SOIL_BADGE_CLASSES = {
+    "Basah": "soil-wet",
+    "Normal": "soil-normal",
+    "Kering": "soil-dry",
+}
 
 def klasifikasi_status_tanah(nilai_adc):
     """Klasifikasikan ADC: lebih tinggi berarti tanah lebih kering."""
@@ -37,25 +43,24 @@ def klasifikasi_status_tanah(nilai_adc):
         return "Basah"
     return "Normal"
 
-def _klasifikasi_status_perangkat(soil_nodes):
-    """Pakai median ADC node valid agar status perangkat mewakili sensornya."""
-    nilai_valid = sorted(
-        node.adc
-        for node in soil_nodes
-        if node.adc is not None and isinstance(node.adc, (int, float))
-    )
-    if not nilai_valid:
-        return "Tidak Ada Data"
-
-    tengah = len(nilai_valid) // 2
-    if len(nilai_valid) % 2:
-        nilai_perwakilan = nilai_valid[tengah]
-    else:
-        nilai_perwakilan = (
-            nilai_valid[tengah - 1] + nilai_valid[tengah]
-        ) / 2
-
-    return klasifikasi_status_tanah(nilai_perwakilan)
+def _get_soil_channels(soil_nodes):
+    """Klasifikasikan setiap channel secara mandiri, termasuk channel kosong."""
+    nodes_by_address = {node.address: node for node in soil_nodes}
+    channels = []
+    for channel in SOIL_CHANNELS:
+        node = nodes_by_address.get(channel)
+        adc = node.adc if node is not None else None
+        status = klasifikasi_status_tanah(adc)
+        if status == "Tidak Ada Data":
+            adc = None
+            status = None
+        channels.append({
+            "channel": channel,
+            "adc": adc,
+            "status": status,
+            "badge_class": SOIL_BADGE_CLASSES.get(status, "soil-no-data"),
+        })
+    return channels
 
 def _get_devices_with_latest_data():
     """Load devices and their latest weather and soil snapshots efficiently."""
@@ -83,7 +88,7 @@ def _get_devices_with_latest_data():
     for device in devices:
         device.weather = device.weather_terbaru[0] if device.weather_terbaru else None
         device.soil = device.soil_terbaru
-        device.status_tanah = _klasifikasi_status_perangkat(device.soil)
+        device.soil_channels = _get_soil_channels(device.soil)
         received_at = latest_telemetry.get(device.pk)
         device.last_seen = (
             timezone.localtime(received_at, ZoneInfo("Asia/Jakarta"))
@@ -180,7 +185,7 @@ def data_sensor_json(request):
                     {"address": node.address, "adc": node.adc}
                     for node in device.soil
                 ],
-                "status_tanah": device.status_tanah,
+                "soil_channels": device.soil_channels,
             }
             for device in devices
         ],
