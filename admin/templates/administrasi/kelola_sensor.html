@@ -60,6 +60,16 @@
           <a href="{% url 'administrasi:device_create' %}" class="btn btn-success rounded-3 px-3"><i class="bi bi-plus-lg me-1"></i>Tambah Perangkat</a>
         </div>
 
+        <section id="watering-alert-banner" class="alert alert-danger rounded-4 mb-4" role="status" aria-live="polite" aria-atomic="true" aria-labelledby="watering-alert-title"{% if not needs_watering %} hidden{% endif %}>
+          <h2 id="watering-alert-title" class="h6 fw-bold"><i class="bi bi-exclamation-triangle-fill me-2" aria-hidden="true"></i>Perhatian: Tanah kering terdeteksi</h2>
+          <ul id="watering-alert-list" class="mb-2">
+            {% for alert in watering_alerts %}
+            <li>{{ alert.device_id }} — Channel {{ alert.channel }} (ADC: {{ alert.adc }}) — {{ alert.status }}</li>
+            {% endfor %}
+          </ul>
+          <p class="mb-0">Segera lakukan penyiraman.</p>
+        </section>
+
         <!-- Ringkasan akan ikut disegarkan oleh endpoint JSON. -->
         <div class="row g-3 mb-4">
           <div class="col-sm-4">
@@ -164,6 +174,9 @@
       const main = document.getElementById("main-content");
       const tableBody = document.getElementById("device-table-body");
       const refreshStatus = document.getElementById("refresh-status");
+      const wateringBanner = document.getElementById("watering-alert-banner");
+      const wateringList = document.getElementById("watering-alert-list");
+      let lastWateringAlerts = null;
       const refreshInterval = 5000;
       const historyBody = document.getElementById("sensor-history-body");
       const filterButtons = document.querySelectorAll("#history-filters button");
@@ -209,6 +222,20 @@
         cell.textContent = value;
         row.appendChild(cell);
         return cell;
+      };
+
+      const renderWateringAlerts = (alerts) => {
+        const signature = JSON.stringify(alerts);
+        if (signature === lastWateringAlerts) return;
+        const items = document.createDocumentFragment();
+        alerts.forEach((alert) => {
+          const item = document.createElement("li");
+          item.textContent = `${alert.device_id} — Channel ${alert.channel} (ADC: ${alert.adc}) — ${alert.status}`;
+          items.appendChild(item);
+        });
+        wateringList.replaceChildren(items);
+        wateringBanner.hidden = alerts.length === 0;
+        lastWateringAlerts = signature;
       };
 
       const renderDevices = (devices) => {
@@ -337,6 +364,7 @@
           currentPage = pagination.current_page;
           renderFilterButtons();
           syncQueryString();
+          renderWateringAlerts(data.watering_alerts || []);
           renderDevices(data.devices);
           renderHistory(data.sensor_history || []);
           setText(document.getElementById("history-page-info"), `Menampilkan halaman ${currentPage} dari ${pagination.total_pages} (Total ${pagination.total_items} data)`);

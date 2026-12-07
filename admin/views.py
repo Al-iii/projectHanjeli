@@ -109,6 +109,20 @@ def _get_devices_with_latest_data():
 
     return devices
 
+def _get_watering_alerts(devices):
+    """Peringatan dari snapshot channel kering, terlepas dari status koneksi."""
+    return [
+        {
+            "device_id": device.device_id,
+            "channel": soil["channel"],
+            "adc": soil["adc"],
+            "status": soil["status"],
+        }
+        for device in devices
+        for soil in device.soil_channels
+        if soil["status"] == "Kering"
+    ]
+
 def _get_sensor_history(status="all", page=1):
     """Filter seluruh riwayat ADC valid sebelum mengambil halaman aktif."""
     active_status = (status or "all").strip().lower()
@@ -166,6 +180,7 @@ def _get_sensor_history(status="all", page=1):
 def kelola_sensor(request):
     """Ambil perangkat beserta snapshot weather dan soil terakhirnya."""
     devices = _get_devices_with_latest_data()
+    watering_alerts = _get_watering_alerts(devices)
 
     total = len(devices)
     online = sum(
@@ -175,6 +190,8 @@ def kelola_sensor(request):
 
     context = {
         "devices": devices,
+        "watering_alerts": watering_alerts,
+        "needs_watering": bool(watering_alerts),
         "total_sensor": total,
         "total_box": total,
         "total_online": online,
@@ -191,8 +208,11 @@ def kelola_sensor(request):
 def data_sensor_json(request):
     """Return the latest device and sensor readings for dashboard polling."""
     devices = _get_devices_with_latest_data()
+    watering_alerts = _get_watering_alerts(devices)
 
     payload = {
+        "watering_alerts": watering_alerts,
+        "needs_watering": bool(watering_alerts),
         "devices": [
             {
                 "device_id": device.device_id,

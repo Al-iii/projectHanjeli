@@ -178,6 +178,93 @@ class SensorMonitoringTests(TestCase):
         self.assertFalse(Pot.objects.filter(pk="POT-NEW").exists())
 
 
+class WateringAlertTests(TestCase):
+    def assert_alerts(self, expected, query=None):
+        payload = self.client.get("/sensor/data/", query or {}).json()
+        page = self.client.get("/sensor/", query or {})
+        self.assertEqual(payload["watering_alerts"], expected)
+        self.assertEqual(payload["needs_watering"], bool(expected))
+        self.assertEqual(page.context["watering_alerts"], expected)
+        self.assertEqual(page.context["needs_watering"], bool(expected))
+        banner_tag = page.content.decode().split('id="watering-alert-banner"', 1)[1].split(">", 1)[0]
+        self.assertEqual(" hidden" in banner_tag, not bool(expected))
+        for alert in expected:
+            self.assertContains(page, f'{alert["device_id"]} — Channel {alert["channel"]} (ADC: {alert["adc"]}) — Kering')
+        return payload
+
+    def test_collects_each_dry_channel_from_online_and_offline_devices(self):
+        first = Device.objects.create(device_id="ALERT-A", status_koneksi="online")
+        second = Device.objects.create(device_id="ALERT-B", status_koneksi="online")
+        offline = Device.objects.create(device_id="ALERT-OFFLINE", status_koneksi="offline")
+        for device, channel, adc in (
+            (first, 17, 820), (first, 18, 1650), (first, 19, 2710),
+            (second, 17, 2501), (second, 18, 3000), (second, 19, None),
+            (offline, 19, 4000), (first, 20, 4000),
+        ):
+            DataSoil.objects.create(device=device, address=channel, adc=adc)
+        payload = self.assert_alerts([
+            {"device_id": "ALERT-A", "channel": 19, "adc": 2710, "status": "Kering"},
+            {"device_id": "ALERT-B", "channel": 17, "adc": 2501, "status": "Kering"},
+            {"device_id": "ALERT-B", "channel": 18, "adc": 3000, "status": "Kering"},
+            {"device_id": "ALERT-OFFLINE", "channel": 19, "adc": 4000, "status": "Kering"},
+        ])
+        self.assertEqual(
+            [node["status"] for node in payload["devices"][0]["soil_channels"]],
+            ["Basah", "Normal", "Kering"],
+        )
+
+    def test_no_alert_for_empty_missing_wet_or_normal_channels(self):
+        self.assert_alerts([])
+        device = Device.objects.create(device_id="ALERT-SAFE", status_koneksi="online")
+        self.assert_alerts([])
+        for channel, adc in ((17, 0), (18, 1200), (19, 2500)):
+            DataSoil.objects.create(device=device, address=channel, adc=adc)
+        self.assert_alerts([])
+        DataSoil.objects.filter(device=device, address=17).update(adc=None)
+        self.assert_alerts([])
+
+    def test_latest_snapshot_controls_alerts_regardless_of_connection(self):
+        device = Device.objects.create(device_id="ALERT-CHANGE", status_koneksi="online")
+        soil = DataSoil.objects.create(device=device, address=19, adc=2501)
+        Telemetry.objects.create(device_id=device.pk, soil_adc=4000)
+        expected = [{"device_id": device.pk, "channel": 19, "adc": 2501, "status": "Kering"}]
+        self.assert_alerts(expected)
+        soil.adc = 2500
+        soil.save()
+        self.assert_alerts([])
+        soil.adc = 2501
+        soil.save()
+        self.assert_alerts(expected)
+        device.status_koneksi = "offline"
+        device.save()
+        self.assert_alerts(expected)
+        soil.adc = 2500
+        soil.save()
+        self.assert_alerts([])
+        soil.adc = 2501
+        soil.save()
+        self.assert_alerts(expected)
+        device.status_koneksi = "online"
+        device.save()
+        self.assert_alerts(expected)
+        soil.delete()
+        self.assert_alerts([])
+        self.assertEqual(Telemetry.objects.count(), 1)
+
+    def test_alerts_are_independent_of_history_filter_and_page(self):
+        device = Device.objects.create(device_id="ALERT-FILTER", status_koneksi="online")
+        DataSoil.objects.create(device=device, address=18, adc=2700)
+        for _ in range(11):
+            Telemetry.objects.create(device_id=device.pk, soil_adc=800)
+        payload = self.assert_alerts([
+            {"device_id": device.pk, "channel": 18, "adc": 2700, "status": "Kering"},
+        ], {"status": "basah", "page": 2})
+        self.assertEqual(payload["pagination"]["current_page"], 2)
+        self.assertEqual(payload["pagination"]["active_status"], "basah")
+        self.assertEqual(len(payload["sensor_history"]), 1)
+        self.assertEqual(payload["sensor_history"][0]["status_tanah"], "Basah")
+
+
 class DeviceCrudTests(TestCase):
     def setUp(self):
         self.device = Device.objects.create(device_id="TEST-DEVICE")
