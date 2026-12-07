@@ -121,12 +121,40 @@ class ServiceTests(TestCase):
             self.device, {**base, "pump": True, "tot_liter": 101.5}, self.t0 + timedelta(seconds=5)
         )
         services.perbarui_dari_telemetry(
-            self.device, {**base, "pump": False, "tot_liter": 102.0}, self.t0 + timedelta(seconds=10)
+            self.device, {**base, "pump": False, "valve": False, "tot_liter": 102.0},
+            self.t0 + timedelta(seconds=10),
         )
         event = EventPenyiraman.objects.get()
         self.assertEqual(event.volume_liter, 2.0)
         self.assertEqual(event.durasi_detik, 10)
         self.assertFalse(StatusAktuator.objects.get(device=self.device).pump)
+
+    def test_valve_terbuka_tanpa_pompa_dihitung_penyiraman(self):
+        # Firmware v2.3.5 menyiram lewat valve (state injection), pump tetap false.
+        services.perbarui_dari_telemetry(
+            self.device, {"pump": False, "valve": True, "state": "injection", "tot_liter": 20.2}, self.t0
+        )
+        services.perbarui_dari_telemetry(
+            self.device, {"pump": False, "valve": False, "state": "rest", "flow_lpm": 2.8, "tot_liter": 22.5},
+            self.t0 + timedelta(seconds=30),
+        )
+        event = EventPenyiraman.objects.get()
+        self.assertEqual(event.durasi_detik, 30)
+        self.assertEqual(event.volume_liter, 2.3)
+
+    def test_rekonstruksi_dari_telemetry(self):
+        from django.core.management import call_command
+
+        from mqtt_receiver.models import Telemetry
+
+        for detik, valve, liter in ((0, False, 1.0), (6, True, 1.0), (36, False, 3.0), (42, False, 3.0)):
+            row = Telemetry.objects.create(device_id="AGR-T", pump=False, valve=valve, total_liter=liter)
+            Telemetry.objects.filter(pk=row.pk).update(received_at=self.t0 + timedelta(seconds=detik))
+        call_command("rekonstruksi_event_penyiraman", "AGR-T", verbosity=0)
+        call_command("rekonstruksi_event_penyiraman", "AGR-T", verbosity=0)  # idempoten
+        event = EventPenyiraman.objects.get()
+        self.assertEqual(event.durasi_detik, 30)
+        self.assertEqual(event.volume_liter, 2.0)
 
     def test_pump_berulang_tidak_menggandakan_event(self):
         for detik in (0, 5, 10):
