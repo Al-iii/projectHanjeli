@@ -5,6 +5,7 @@
 {% block content %}
 <h1 class="h3 mb-3">Konfirmasi Hapus</h1>
 <p>Yakin ingin menghapus pot <strong>{{ pot.kode_pot }}</strong> untuk tanaman <strong>{{ pot.jenis_tanaman }}</strong>?</p>
+<p class="text-danger">Seluruh catatan riwayat pertumbuhan pot ini juga akan dihapus.</p>
 <form method="post">
   {% csrf_token %}
   <button type="submit" class="btn btn-danger">Ya, Hapus</button>
