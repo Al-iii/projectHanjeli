@@ -38,6 +38,9 @@ urlpatterns = [
 
 # Rute CRUD Pot ditambahkan setelah rute yang sudah ada.
 urlpatterns += [
+    path("device/create/", views.device_create, name="device_create"),
+    path("device/<str:device_id>/edit/", views.device_update, name="device_update"),
+    path("device/<str:device_id>/delete/", views.device_delete, name="device_delete"),
     path("pot/", views.pot_list, name="pot_list"),
     path("pot/create/", views.pot_create, name="pot_create"),
     path("pot/<str:kode_pot>/edit/", views.pot_update, name="pot_update"),

@@ -1,0 +1,19 @@
+{% extends "base.html" %}
+
+{% block title %}Hapus Perangkat{% endblock %}
+
+{% block content %}
+<h1 class="h3 mb-3">Konfirmasi Hapus Perangkat</h1>
+<p>Yakin ingin menghapus perangkat <strong>{{ device.device_id }}</strong>?</p>
+<ul>
+  <li>{{ pot_count }} pot tetap disimpan, tetapi pemasangan perangkatnya dilepas.</li>
+  <li>{{ weather_count }} snapshot cuaca dan {{ soil_count }} snapshot tanah akan dihapus.</li>
+  <li>Riwayat pembacaan telemetry tetap disimpan.</li>
+</ul>
+<p class="text-secondary">Perangkat dapat muncul kembali jika masih mengirim pesan MQTT. Putuskan koneksi perangkat terlebih dahulu jika tidak akan digunakan lagi.</p>
+<form method="post">
+  {% csrf_token %}
+  <button type="submit" class="btn btn-danger">Ya, Hapus</button>
+  <a href="{% url 'administrasi:kelola_sensor' %}" class="btn btn-secondary">Batal</a>
+</form>
+{% endblock %}
