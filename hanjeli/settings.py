@@ -55,6 +55,7 @@ INSTALLED_APPS = [
     'mqtt_receiver',
     'admin.apps.AdminConfig',
     'prediktor',
+    'digitaltwin',
     'penyiraman',
 ]
 
