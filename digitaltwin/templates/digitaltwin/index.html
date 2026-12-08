@@ -1,0 +1,226 @@
+{% load static %}<!DOCTYPE html>
+<html lang="id">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Digital Twin Hanjeli</title>
+    <script>
+        (function () {
+            const root = document.documentElement;
+            root.classList.add("no-transition");
+            try { if (localStorage.getItem("hanjeliSidebarHidden") === "true") root.classList.add("sb-hidden"); } catch (e) {}
+            window.addEventListener("load", function () {
+                requestAnimationFrame(function () { requestAnimationFrame(function () { root.classList.remove("no-transition"); }); });
+            });
+        })();
+    </script>
+    <link rel="stylesheet" href="{% static 'digitaltwin/twin.css' %}">
+</head>
+<body>
+    <nav class="top-navbar">
+        <div class="navbar-left">
+            <button class="sidebar-toggle" id="sidebarToggle" type="button" aria-label="Hide sidebar" aria-expanded="true">☰</button>
+            <div class="navbar-brand">
+                <div class="brand-icon">🌱</div>
+                <div class="brand-text"><h2>HANJELI</h2><span>Smart Agriculture System</span></div>
+            </div>
+        </div>
+        <div class="admin-info"><div class="admin-icon">A</div><span class="admin-text">Administrator</span></div>
+    </nav>
+
+    <aside class="sidebar" id="sidebar">
+        <p class="sidebar-title">Main Menu</p>
+        <ul class="sidebar-menu">
+            <li><a href="{% url 'dashboard_main' %}"><span class="menu-icon">▦</span>Dashboard</a></li>
+            <li><a href="{% url 'administrasi:kelola_sensor' %}"><span class="menu-icon">◉</span>Monitoring Sensor</a></li>
+            <li><a href="{% url 'digitaltwin:index' %}" class="current" aria-current="page"><span class="menu-icon">❖</span>Digital Twin</a></li>
+            <li><div class="menu-item"><span class="menu-icon">⌁</span>Prediksi Pertumbuhan</div></li>
+            <li><div class="menu-item"><span class="menu-icon">💧</span>Smart Irrigation</div></li>
+        </ul>
+    </aside>
+
+    <main class="main" id="dt-root"
+          data-sensor-url="{% url 'digitaltwin:sensor_json' %}"
+          data-growth-url="{% url 'digitaltwin:growth_json' %}"
+          data-history-url="{% url 'digitaltwin:history_json' %}"
+          data-pot-url="{% url 'administrasi:pot_list' %}"
+          data-poll-ms="{{ poll_interval_ms }}">
+
+        <!-- 1. Header -->
+        <header class="dt-header">
+            <h1>Digital Twin Lahan Hanjeli</h1>
+            <p>Visualisasi lahan dan monitoring lingkungan berdasarkan data sensor aktual.</p>
+            <div class="dt-identity">
+                <span class="chip" id="chip-lahan" hidden></span>
+                <span class="chip">Tanaman: <span id="chip-plant">Hanjeli</span> <i>(Coix lacryma-jobi L.)</i></span>
+                <span class="chip">Pot: <span id="chip-pot">--</span></span>
+                <span class="chip">Perangkat sensor: <span id="device-id">--</span></span>
+            </div>
+        </header>
+
+        <!-- 2. Ringkasan pertumbuhan (data pot dari database) -->
+        <div class="sec-head">
+            <div>
+                <h3 class="section-title">Ringkasan Pertumbuhan</h3>
+                <p class="section-description" id="growth-desc">Memuat data pot…</p>
+            </div>
+            <label class="pot-select" id="pot-select-wrap" hidden>Pot
+                <select id="pot-select" aria-label="Pilih pot"></select>
+            </label>
+        </div>
+        <div class="grid grid-auto" id="growth-summary">
+            <div class="card"><div class="label">Tanggal Tanam <span class="tag act">Aktual</span></div><div class="value" id="g-date">--</div><div class="sub" id="g-date-sub">Memuat…</div></div>
+            <div class="card"><div class="label">Umur Tanaman <span class="tag act">Aktual</span></div><div class="value"><span id="g-hst">--</span> <span class="unit">HST</span></div><div class="sub" id="g-hst-sub">Memuat…</div></div>
+            <div class="card"><div class="label">Fase Pertumbuhan <span class="tag act">Tercatat</span></div><div class="value" id="g-phase">--</div><div class="sub" id="g-phase-sub">Memuat…</div></div>
+            <div class="card"><div class="label">Tinggi Tanaman <span class="tag est">Estimasi</span></div><div class="value"><span id="g-height">--</span> <span class="unit">cm</span></div><div class="sub" id="g-height-sub">Memuat…</div></div>
+            <div class="card"><div class="label">Jumlah Pot <span class="tag act">Aktual</span></div><div class="value" id="g-pots">--</div><div class="sub" id="g-pots-sub">Memuat…</div></div>
+        </div>
+
+        <!-- 3. Monitoring real-time -->
+        <h3 class="section-title">Monitoring Lingkungan Real-Time</h3>
+        <p class="section-description">Data aktual dari telemetry MQTT, diperbarui otomatis tanpa reload.</p>
+        <div class="grid grid-3">
+            <div class="card lv-unknown" id="card-temperature">
+                <div class="label">Suhu Udara <span class="badge" id="badge-temperature">Memuat…</span></div>
+                <div class="value"><span id="val-temperature">--</span> <span class="unit">°C</span></div>
+                <div class="sub" id="sub-temperature"></div>
+            </div>
+            <div class="card lv-unknown" id="card-air_humidity">
+                <div class="label">Kelembapan Udara <span class="badge" id="badge-air_humidity">Memuat…</span></div>
+                <div class="value"><span id="val-air_humidity">--</span> <span class="unit">%</span></div>
+                <div class="sub" id="sub-air_humidity"></div>
+            </div>
+            <div class="card lv-unknown" id="card-soil_moisture">
+                <div class="label">Kelembapan Tanah <span class="badge" id="badge-soil_moisture">Memuat…</span></div>
+                <div class="value"><span id="val-soil_moisture">--</span> <span class="unit">%</span></div>
+                <div class="sub" id="sub-soil_moisture"></div>
+            </div>
+        </div>
+        <div class="conn none" id="conn" role="status" aria-live="polite">
+            <strong id="conn-text">Memuat…</strong>
+            <span>· Data terakhir: <span id="last-update">--</span></span>
+        </div>
+        <p class="note">Indikator hanya menilai kondisi lingkungan terhadap ambang yang dikonfigurasi; bukan penilaian sehat/sakitnya tanaman.</p>
+
+        <!-- 4. Area utama twin -->
+        <h3 class="section-title">Digital Twin Lahan</h3>
+        <div class="card twin-card">
+            <div class="twin-toolbar">
+                <div class="tabs" role="tablist" aria-label="Mode tampilan">
+                    <button class="tab" role="tab" data-view="2d" aria-selected="true">2D View</button>
+                    <button class="tab" role="tab" data-view="3d" aria-selected="false">3D View</button>
+                </div>
+            </div>
+            <div class="twin-stage">
+                <div class="twin-pane" id="pane-2d">
+                    <canvas id="canvas2d" role="img" aria-label="Ilustrasi 2D tampak samping rumpun Hanjeli beserta akar, tanah, dan media tanam"></canvas>
+                    <span class="est-badge">Estimasi visualisasi, bukan data pertumbuhan aktual</span>
+                </div>
+                <div class="twin-pane" id="pane-3d" hidden>
+                    <div id="stage3d" class="stage3d"></div>
+                    <span class="est-badge">Estimasi visualisasi, bukan data pertumbuhan aktual</span>
+                </div>
+            </div>
+            <!-- 5/6. Kontrol per mode -->
+            <div class="twin-controls tl" id="ctrl-2d">
+                <div class="tl-row">
+                    <button class="btn" id="tl-play" type="button" aria-pressed="false">▶ Play</button>
+                    <button class="btn secondary" id="tl-reset" type="button">↺ Reset</button>
+                    <label class="tl-speed">Kecepatan
+                        <select id="tl-speed">
+                            <option value="3">3 hari/detik</option>
+                            <option value="7" selected>7 hari/detik</option>
+                            <option value="14">14 hari/detik</option>
+                            <option value="28">28 hari/detik</option>
+                        </select>
+                    </label>
+                </div>
+                <label class="tl-slider-wrap">Umur tanaman (HST)
+                    <input type="range" id="tl-slider" min="0" max="140" step="1" value="0" aria-label="Umur tanaman dalam hari setelah tanam">
+                </label>
+                <dl class="tl-info">
+                    <div><dt>Umur</dt><dd><span id="tl-hst">0</span> HST (minggu ke-<span id="tl-week">0</span>)</dd></div>
+                    <div><dt>Fase</dt><dd><span id="tl-phase">--</span><small id="tl-phase-desc"></small></dd></div>
+                    <div><dt>Tinggi estimasi <span class="tag est">Estimasi</span></dt><dd><span id="tl-height">--</span> cm</dd></div>
+                    <div><dt>Tinggi aktual <span class="tag act">Aktual</span></dt><dd id="tl-actual">Data belum tersedia</dd></div>
+                </dl>
+                <p class="note" id="tl-note"></p>
+                <p class="note" id="tl-error" hidden></p>
+            </div>
+            <div class="twin-controls tl" id="ctrl-3d" hidden>
+                <div class="tl-row">
+                    <button class="btn" id="cam-reset" type="button">⟲ Reset Kamera</button>
+                    <button class="btn secondary" id="cam-side" type="button">Tampak samping</button>
+                    <button class="btn secondary" id="cam-top" type="button">Tampak atas</button>
+                    <button class="btn secondary" id="cam-in" type="button" aria-label="Zoom in">＋</button>
+                    <button class="btn secondary" id="cam-out" type="button" aria-label="Zoom out">－</button>
+                    <label class="chk"><input type="checkbox" id="cam-rotate"> Putar otomatis</label>
+                    <label class="chk"><input type="checkbox" id="cam-section"> Pot transparan (lihat media &amp; akar)</label>
+                </div>
+                <label class="tl-slider-wrap">Umur tanaman (HST), sama dengan tampilan 2D
+                    <input type="range" id="t3-slider" min="0" max="140" step="1" value="0" aria-label="Umur tanaman dalam hari setelah tanam">
+                </label>
+                <dl class="tl-info">
+                    <div><dt>Umur</dt><dd><span id="t3-hst">0</span> HST</dd></div>
+                    <div><dt>Fase</dt><dd id="t3-phase">--</dd></div>
+                    <div><dt>Tinggi estimasi <span class="tag est">Estimasi</span></dt><dd><span id="t3-height">--</span> cm</dd></div>
+                    <div><dt>Tinggi aktual <span class="tag act">Aktual</span></dt><dd class="muted">Data belum tersedia</dd></div>
+                </dl>
+                <p class="note">Seret: putar 360° · Klik kanan / dua jari: geser · Scroll atau cubit: zoom (klik kanvas dulu agar scroll tidak mengganggu halaman). Tiang ukur merah-putih: tiap pita 50 cm. Tata letak pot mengikuti konfigurasi lahan.</p>
+            </div>
+        </div>
+
+        <!-- 7. Informasi tambahan -->
+        <h3 class="section-title">Informasi Tambahan</h3>
+        <p class="section-description">Riwayat sensor aktual dan pemisahan jenis data yang ditampilkan di halaman ini.</p>
+        <div class="grid grid-2">
+            <div class="card">
+                <div class="label">Riwayat Suhu dan Kelembapan Udara <span class="tag act">Aktual</span></div>
+                <div class="chart-wrap"><canvas id="chart-env" aria-label="Grafik riwayat suhu dan kelembapan udara" role="img"></canvas></div>
+                <div class="label" style="margin-top:14px">Riwayat ADC Tanah (mentah) <span class="tag act">Aktual</span></div>
+                <div class="chart-wrap short"><canvas id="chart-soil" aria-label="Grafik riwayat ADC sensor tanah" role="img"></canvas></div>
+                <p class="note" id="chart-note">Memuat riwayat…</p>
+            </div>
+            <div class="card">
+                <div class="label">Sumber dan Status Data</div>
+                <table class="src-table">
+                    <thead><tr><th>Data</th><th>Jenis</th><th>Sumber</th></tr></thead>
+                    <tbody>
+                        <tr><td>Suhu, kelembapan udara, ADC tanah</td><td><span class="tag act">Aktual</span></td><td>Telemetry MQTT <span id="src-sensor" class="muted"></span></td></tr>
+                        <tr><td>Tanggal tanam, HST, fase tercatat, jumlah pot</td><td><span class="tag act">Aktual</span></td><td>Database pot (Kelola Pot)</td></tr>
+                        <tr><td>Tinggi tanaman</td><td><span class="tag est">Estimasi</span></td><td>Tabel tinggi per minggu menurut HST (aturan, bukan pengukuran)</td></tr>
+                        <tr><td>Fase menurut umur, bentuk visual 2D/3D</td><td><span class="tag est">Estimasi</span></td><td>Aturan umur (HST); ilustrasi, bukan citra tanaman</td></tr>
+                        <tr><td>Tinggi hasil pengukuran</td><td><span class="tag none">Belum ada</span></td><td id="src-measure">Belum ada data pengukuran tinggi</td></tr>
+                        <tr><td>Prediksi pertumbuhan (ML)</td><td><span class="tag none">Belum tersedia</span></td><td id="src-pred">Memuat…</td></tr>
+                    </tbody>
+                </table>
+                <p class="note">Ambang kondisi lingkungan hanya menilai suhu, kelembapan udara, dan kelembapan tanah; tidak menyimpulkan tanaman sehat atau sakit.</p>
+            </div>
+        </div>
+    </main>
+
+    <script src="{% static 'digitaltwin/tabs.js' %}"></script>
+    <script src="{% static 'digitaltwin/growth.js' %}"></script>
+    <script src="{% static 'digitaltwin/summary.js' %}"></script>
+    <script src="{% static 'digitaltwin/vendor/chart.umd.js' %}"></script>
+    <script src="{% static 'digitaltwin/history.js' %}"></script>
+    <script src="{% static 'digitaltwin/twin2d.js' %}"></script>
+    <script type="importmap">
+    { "imports": {
+        "three": "{% static 'digitaltwin/vendor/three.module.js' %}",
+        "three/addons/controls/OrbitControls.js": "{% static 'digitaltwin/vendor/OrbitControls.js' %}"
+    } }
+    </script>
+    <script type="module" src="{% static 'digitaltwin/twin3d.js' %}"></script>
+    <script src="{% static 'digitaltwin/monitor.js' %}"></script>
+    <script>
+        const sidebarToggle = document.getElementById("sidebarToggle");
+        const rootEl = document.documentElement;
+        sidebarToggle.addEventListener("click", function () {
+            const hidden = rootEl.classList.toggle("sb-hidden");
+            sidebarToggle.setAttribute("aria-expanded", String(!hidden));
+            try { localStorage.setItem("hanjeliSidebarHidden", String(hidden)); } catch (e) {}
+        });
+    </script>
+</body>
+</html>

@@ -7,4 +7,5 @@ db.sqlite3
 # dataset_hanjeli/images/
 # dataset_hanjeli/labels/
 runs/
+# Konfigurasi lokal (rahasia, jangan di-commit)
 .env
