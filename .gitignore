@@ -8,3 +8,5 @@ db.sqlite3
 # dataset_hanjeli/labels/
 runs/
 .claude
+# Konfigurasi lokal (rahasia, jangan di-commit)
+.env
