@@ -1,0 +1,7 @@
+{% extends "base.html" %}
+{% block title %}Edit Riwayat Pertumbuhan{% endblock %}
+{% block content %}
+<h1 class="h3">Edit Catatan Pertumbuhan · {{ pot.kode_pot }}</h1>
+<p class="text-secondary">Perubahan hanya berlaku pada catatan yang dipilih.</p>
+<form method="post" novalidate>{% include "administrasi/_pertumbuhan_fields.html" %}<button type="submit" class="btn btn-success">Simpan koreksi</button> <a href="{% url 'administrasi:pot_detail' pot.kode_pot %}" class="btn btn-secondary">Batal</a></form>
+{% endblock %}

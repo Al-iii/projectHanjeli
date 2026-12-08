@@ -13,26 +13,29 @@
     <thead class="table-light">
       <tr>
         <th>No</th><th>Kode Pot</th><th>Jenis Tanaman</th><th>Tanggal Tanam</th>
-        <th>Fase Pertumbuhan</th><th>Perangkat</th><th>Keterangan</th><th>Aksi</th>
+        <th>Fase Pertumbuhan</th><th>Perangkat</th><th>Keterangan</th><th>Tinggi Terkini</th><th>Jumlah Batang</th><th>Aksi</th>
       </tr>
     </thead>
     <tbody>
       {% for pot in pots %}
       <tr>
         <td>{{ forloop.counter }}</td>
-        <td>{{ pot.kode_pot }}</td>
+        <td><a href="{% url 'administrasi:pot_detail' pot.kode_pot %}">{{ pot.kode_pot }}</a></td>
         <td>{{ pot.jenis_tanaman }}</td>
         <td>{{ pot.tanggal_tanam|date:"d M Y" }}</td>
         <td>{{ pot.get_fase_pertumbuhan_display }}</td>
         <td>{% if pot.device_terpasang %}{{ pot.device_terpasang.device_id }}{% else %}Belum dipasangi{% endif %}</td>
         <td>{{ pot.keterangan|default:"-" }}</td>
+        <td class="text-nowrap">{% if pot.tinggi_terkini_cm is not None %}{{ pot.tinggi_terkini_cm|floatformat:1 }} cm{% else %}—{% endif %}</td>
+        <td class="text-nowrap">{% if pot.jumlah_batang_terkini is not None %}{{ pot.jumlah_batang_terkini }} batang{% else %}—{% endif %}</td>
         <td class="text-nowrap">
+          <a href="{% url 'administrasi:pot_detail' pot.kode_pot %}" class="btn btn-sm btn-outline-success">Detail</a>
           <a href="{% url 'administrasi:pot_update' pot.kode_pot %}" class="btn btn-sm btn-primary">Edit</a>
           <a href="{% url 'administrasi:pot_delete' pot.kode_pot %}" class="btn btn-sm btn-danger">Hapus</a>
         </td>
       </tr>
       {% empty %}
-      <tr><td colspan="8" class="text-center">Belum ada data pot.</td></tr>
+      <tr><td colspan="10" class="text-center">Belum ada data pot.</td></tr>
       {% endfor %}
     </tbody>
   </table>

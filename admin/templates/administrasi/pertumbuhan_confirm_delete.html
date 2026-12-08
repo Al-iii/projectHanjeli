@@ -1,0 +1,7 @@
+{% extends "base.html" %}
+{% block title %}Hapus Catatan Pertumbuhan{% endblock %}
+{% block content %}
+<h1 class="h3">Hapus Catatan Pertumbuhan · {{ pot.kode_pot }}</h1>
+<p>Hapus catatan tanggal <strong>{{ catatan.tanggal|date:"d M Y" }}</strong> dengan tinggi {{ catatan.tinggi_cm|floatformat:1 }} cm dan {{ catatan.jumlah_batang }} batang? Catatan lainnya tetap disimpan.</p>
+<form method="post">{% csrf_token %}<button type="submit" class="btn btn-danger">Ya, Hapus</button> <a href="{% url 'administrasi:pot_detail' pot.kode_pot %}" class="btn btn-secondary">Batal</a></form>
+{% endblock %}

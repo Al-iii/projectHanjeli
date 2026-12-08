@@ -31,7 +31,7 @@
           <a href="{% url 'administrasi:kelola_sensor' %}" class="rounded px-3 py-2 {% if request.resolver_match.url_name == 'kelola_sensor' or request.resolver_match.url_name == 'device_create' or request.resolver_match.url_name == 'device_update' or request.resolver_match.url_name == 'device_delete' %}active{% endif %}">
             <i class="bi bi-cpu-fill me-2"></i>Kelola Sensor
           </a>
-          <a href="{% url 'administrasi:pot_list' %}" class="rounded px-3 py-2 {% if request.resolver_match.url_name == 'pot_list' or request.resolver_match.url_name == 'pot_create' or request.resolver_match.url_name == 'pot_update' or request.resolver_match.url_name == 'pot_delete' %}active{% endif %}">
+          <a href="{% url 'administrasi:pot_list' %}" class="rounded px-3 py-2 {% if request.resolver_match.url_name == 'pot_list' or request.resolver_match.url_name == 'pot_create' or request.resolver_match.url_name == 'pot_update' or request.resolver_match.url_name == 'pot_delete' or request.resolver_match.url_name == 'pot_detail' or request.resolver_match.url_name == 'pertumbuhan_update' or request.resolver_match.url_name == 'pertumbuhan_delete' %}active{% endif %}">
             <i class="bi bi-box-seam me-2"></i>Kelola Pot
           </a>
           <a href="{% url 'penyiraman:daftar' %}" class="rounded px-3 py-2 {% if request.resolver_match.app_name == 'penyiraman' %}active{% endif %}">

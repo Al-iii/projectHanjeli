@@ -1,0 +1,28 @@
+{% extends "base.html" %}
+{% block title %}Detail {{ pot.kode_pot }} — Pertumbuhan Hanjeli{% endblock %}
+{% block content %}
+<a href="{% url 'administrasi:pot_list' %}" class="link-success">← Kembali ke Kelola Pot</a>
+<div class="d-flex flex-wrap justify-content-between align-items-center gap-2 my-3">
+  <div><h1 class="h3 mb-1">{{ pot.kode_pot }} · {{ pot.jenis_tanaman }}</h1><p class="text-secondary mb-0">Catatan tinggi tanaman dan jumlah batang Hanjeli.</p></div>
+  <a href="{% url 'administrasi:pot_update' pot.kode_pot %}" class="btn btn-outline-success">Edit informasi pot</a>
+</div>
+<p class="alert alert-info small">Data awal POT 1 dan POT-2 sampai POT-6 dari migrasi adalah <strong>dataset simulasi</strong>, termasuk tanggal mendatang. Ringkasan mengikuti tanggal catatan paling akhir; data contoh perlu dikoreksi/dihapus sebelum analisis pengukuran lapangan.</p>
+<div class="row g-3 mb-4">
+  <div class="col-md-4"><div class="card h-100 border-0 shadow-sm"><div class="card-body"><div class="text-secondary small">Tinggi Tanaman Terkini</div><strong class="fs-3">{% if terkini %}{{ terkini.tinggi_cm|floatformat:1 }} cm{% else %}—{% endif %}</strong></div></div></div>
+  <div class="col-md-4"><div class="card h-100 border-0 shadow-sm"><div class="card-body"><div class="text-secondary small">Jumlah Batang Hanjeli</div><strong class="fs-3">{% if terkini %}{{ terkini.jumlah_batang }} batang{% else %}—{% endif %}</strong></div></div></div>
+  <div class="col-md-4"><div class="card h-100 border-0 shadow-sm"><div class="card-body"><div class="text-secondary small">Update Terakhir</div><strong class="fs-4">{{ terkini.tanggal|date:"d M Y"|default:"—" }}</strong></div></div></div>
+</div>
+<div class="row g-4">
+  <div class="col-lg-7"><section class="card border-0 shadow-sm mb-4"><div class="card-body"><h2 class="h5">Informasi Pot</h2>
+    <dl class="row mb-0"><dt class="col-sm-5">Kode Pot</dt><dd class="col-sm-7">{{ pot.kode_pot }}</dd><dt class="col-sm-5">Jenis Tanaman</dt><dd class="col-sm-7">{{ pot.jenis_tanaman }}</dd><dt class="col-sm-5">Tanggal Tanam</dt><dd class="col-sm-7">{{ pot.tanggal_tanam|date:"d M Y" }}</dd><dt class="col-sm-5">Umur</dt><dd class="col-sm-7">{{ umur_hari }} hari</dd><dt class="col-sm-5">Fase Pertumbuhan</dt><dd class="col-sm-7">{{ pot.get_fase_pertumbuhan_display }}</dd><dt class="col-sm-5">Perangkat Terpasang</dt><dd class="col-sm-7">{{ pot.device_terpasang|default:"Belum dipasangi" }}</dd><dt class="col-sm-5">Keterangan</dt><dd class="col-sm-7">{{ pot.keterangan|default:"—" }}</dd></dl>
+  </div></section></div>
+  <div class="col-lg-5"><section class="card border-0 shadow-sm mb-4"><div class="card-body"><h2 class="h5">Tambah Update Pertumbuhan</h2><p class="small text-secondary">Setiap simpan menambahkan catatan baru. Gunakan Edit pada tabel untuk koreksi.</p>
+    <form method="post" novalidate>{% include "administrasi/_pertumbuhan_fields.html" %}<button class="btn btn-success" type="submit">Simpan catatan baru</button></form>
+  </div></section></div>
+</div>
+<section class="card border-0 shadow-sm"><div class="card-body d-flex flex-wrap justify-content-between gap-2"><div><h2 class="h5 mb-1">Riwayat Pertumbuhan</h2><span class="small text-secondary">Tanggal terbaru di atas; catatan pada tanggal yang sama diurutkan berdasarkan ID.</span></div><a href="{% url 'administrasi:api_pot_growth' pot.kode_pot %}" class="btn btn-sm btn-outline-success align-self-start">Lihat JSON</a></div>
+  <div class="table-responsive"><table class="table table-striped align-middle mb-0"><thead><tr><th>Tanggal</th><th>Tinggi Tanaman</th><th>Jumlah Batang</th><th>Aksi</th></tr></thead><tbody>
+  {% for catatan in riwayat %}<tr><td>{{ catatan.tanggal|date:"d M Y" }}</td><td>{{ catatan.tinggi_cm|floatformat:1 }} cm</td><td>{{ catatan.jumlah_batang }} batang</td><td class="text-nowrap"><a class="btn btn-sm btn-outline-primary" href="{% url 'administrasi:pertumbuhan_update' pot.kode_pot catatan.pk %}">Edit</a> <a class="btn btn-sm btn-outline-danger" href="{% url 'administrasi:pertumbuhan_delete' pot.kode_pot catatan.pk %}">Hapus</a></td></tr>{% empty %}<tr><td colspan="4" class="text-center text-secondary p-4">Belum ada catatan pertumbuhan.</td></tr>{% endfor %}
+  </tbody></table></div>
+</section>
+{% endblock %}
