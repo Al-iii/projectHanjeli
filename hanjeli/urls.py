@@ -20,6 +20,7 @@ urlpatterns = [
     path("django-admin/", admin.site.urls),
     path("prediktor/", include("prediktor.urls")),
     path("digital-twin/", include("digitaltwin.urls")),
+    path("penyiraman/", include("penyiraman.urls")),
 
 ]
 
