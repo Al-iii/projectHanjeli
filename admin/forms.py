@@ -37,10 +37,19 @@ class PertumbuhanPotForm(forms.ModelForm):
         model = PertumbuhanPot
         fields = ["tanggal", "tinggi_cm", "jumlah_batang"]
 
-    def __init__(self, *args, **kwargs):
+    def __init__(self, *args, pot=None, **kwargs):
         super().__init__(*args, **kwargs)
+        self.pot = pot if pot is not None else (self.instance.pot if self.instance.pot_id else None)
         for field in self.fields.values():
             field.widget.attrs["class"] = "form-control"
+
+    def clean_tanggal(self):
+        tanggal = self.cleaned_data["tanggal"]
+        if self.pot and self.pot.tanggal_tanam and tanggal < self.pot.tanggal_tanam:
+            raise forms.ValidationError(
+                f"Tanggal pengukuran tidak boleh lebih awal dari tanggal tanam pot ({self.pot.tanggal_tanam})."
+            )
+        return tanggal
 
     def clean_tinggi_cm(self):
         value = self.cleaned_data["tinggi_cm"]
@@ -77,6 +86,9 @@ class DeviceForm(forms.ModelForm):
 
 
 class PotForm(forms.ModelForm):
+    # Segmen statis rute pot saat ini dan kata cadangan sistem.
+    RESERVED_CODES = {"create", "tambah", "edit", "delete", "hapus", "api", "data", "pertumbuhan"}
+
     class Meta:
         model = Pot
         fields = [
@@ -106,6 +118,8 @@ class PotForm(forms.ModelForm):
         value = (self.cleaned_data.get("kode_pot") or "").strip()
         if not value:
             raise forms.ValidationError("Kode pot wajib diisi.")
+        if value.casefold() in self.RESERVED_CODES:
+            raise forms.ValidationError("Kode pot tidak boleh menggunakan kata cadangan sistem seperti 'create'.")
         # Izinkan kode legacy berspasi hanya jika tetap memakai kode miliknya.
         if value != self.original_pk and not re.fullmatch(r"[A-Za-z0-9_-]+", value):
             raise forms.ValidationError(
@@ -117,3 +131,13 @@ class PotForm(forms.ModelForm):
         if others.exists():
             raise forms.ValidationError("Kode pot sudah digunakan oleh pot lain (huruf besar/kecil dianggap sama).")
         return value
+
+    def clean_tanggal_tanam(self):
+        tanggal = self.cleaned_data["tanggal_tanam"]
+        if self.original_pk is not None:
+            earliest = self.instance.riwayat_pertumbuhan.order_by("tanggal", "id").values_list("tanggal", flat=True).first()
+            if earliest is not None and tanggal > earliest:
+                raise forms.ValidationError(
+                    f"Tanggal tanam tidak boleh melewati tanggal pengukuran paling awal ({earliest})."
+                )
+        return tanggal

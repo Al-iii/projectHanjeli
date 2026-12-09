@@ -13,7 +13,7 @@ from django.utils import timezone
 from mqtt_receiver.models import Telemetry
 
 from .models import DataSoil, DataWeather, Device, Pot, PertumbuhanPot
-from .forms import PotForm
+from .forms import PotForm, PertumbuhanPotForm
 from .views import klasifikasi_status_tanah, natural_pot_sort_key
 
 
@@ -169,6 +169,30 @@ class SensorMonitoringTests(AdminTestCase):
             [row["id"] for row in first["sensor_history"] + second["sensor_history"]],
             list(reversed(ids)),
         )
+
+    def test_out_of_range_pages_keep_filters_in_html_and_json(self):
+        for _ in range(12):
+            self.reading(soil_adc=2700)
+        for _ in range(15):
+            self.reading(soil_adc=800)
+        for page, expected in (("999", 2), ("-1", 2), ("abc", 1), ("", 1)):
+            with self.subTest(page=page):
+                query = {"status": "KERING", "page": page}
+                payload = self.client.get("/sensor/data/", query).json()
+                html = self.client.get("/sensor/", query)
+                self.assertEqual(payload["pagination"]["current_page"], expected)
+                self.assertEqual(payload["pagination"]["active_status"], "kering")
+                self.assertEqual(payload["pagination"], html.context["pagination"])
+                self.assertEqual(payload["sensor_history"], html.context["sensor_history"])
+                self.assertTrue(all(row["status_tanah"] == "Kering" for row in payload["sensor_history"]))
+        # Halaman menyusut saat polling: gunakan halaman tersedia, filter tetap.
+        Telemetry.objects.filter(soil_adc=2700).delete()
+        query = {"status": "kering", "page": "999"}
+        payload = self.client.get("/sensor/data/", query).json()
+        self.assertEqual(payload["pagination"]["current_page"], 1)
+        self.assertEqual(payload["pagination"]["active_status"], "kering")
+        self.assertEqual(payload["sensor_history"], [])
+        self.assertEqual(payload["pagination"], self.client.get("/sensor/", query).context["pagination"])
 
     def test_existing_pot_crud_at_new_urls(self):
         data = {
@@ -451,6 +475,47 @@ class PotCodeValidationTests(AdminTestCase):
         for name in ("pot_update", "pot_delete"):
             self.assertEqual(self.client.get(reverse("administrasi:" + name, args=["Pot-01_A"])).status_code, 200)
 
+    def test_reserved_route_codes_rejected_on_create_and_edit(self):
+        pot = Pot.objects.create(**{**self.data("POT-1"), "device_terpasang": None})
+        urls = (reverse("administrasi:pot_create"), reverse("administrasi:pot_update", args=[pot.pk]))
+        for url in urls:
+            for word in ("create", "tambah", "edit", "delete", "hapus", "api", "data", "pertumbuhan"):
+                for code in (word, word.upper(), f" {word.title()} "):
+                    with self.subTest(url=url, code=code):
+                        response = self.client.post(url, self.data(code))
+                        self.assertContains(response, "Kode pot tidak boleh menggunakan kata cadangan sistem")
+                        self.assertIn("kode_pot", response.context["form"].errors)
+        self.assertEqual(list(Pot.objects.values_list("pk", flat=True)), ["POT-1"])
+        self.assertRedirects(self.client.post(urls[0], self.data("create-1")), "/sensor/pot/")
+
+    def test_planting_date_cannot_pass_earliest_history_even_during_rename(self):
+        pot = Pot.objects.create(**{**self.data("POT-1"), "device_terpasang": None})
+        for day in ("2026-12-08", "2026-12-01"):
+            PertumbuhanPot.objects.create(pot=pot, tanggal=day, tinggi_cm=20, jumlah_batang=2)
+        before = list(pot.riwayat_pertumbuhan.values())
+        url = reverse("administrasi:pot_update", args=[pot.pk])
+        for code in ("POT-1", "POT-NEW"):
+            response = self.client.post(url, {**self.data(code), "tanggal_tanam": "2026-12-02"})
+            self.assertContains(response, "Tanggal tanam tidak boleh melewati tanggal pengukuran paling awal (2026-12-01).")
+            self.assertIn("tanggal_tanam", response.context["form"].errors)
+        pot.refresh_from_db()
+        self.assertEqual(pot.tanggal_tanam, date(2026, 11, 24))
+        self.assertFalse(Pot.objects.filter(pk="POT-NEW").exists())
+        self.assertEqual(list(pot.riwayat_pertumbuhan.values()), before)
+        # Batas tepat pada pengukuran pertama dan tanggal lebih awal tetap sah.
+        for day in ("2026-12-01", "2026-11-20"):
+            self.assertRedirects(self.client.post(url, {**self.data(pot.pk), "tanggal_tanam": day}), "/sensor/pot/")
+            payload = self.client.get(reverse("administrasi:api_pot_growth", args=[pot.pk])).json()
+            self.assertTrue(all(row["hari_ke"] >= 0 for row in payload["riwayat_pertumbuhan"]))
+
+    def test_planting_date_without_history_can_be_changed(self):
+        pot = Pot.objects.create(**{**self.data("POT-1"), "device_terpasang": None})
+        self.assertRedirects(self.client.post(reverse("administrasi:pot_update", args=[pot.pk]), {
+            **self.data(pot.pk), "tanggal_tanam": "2027-01-01",
+        }), "/sensor/pot/")
+        pot.refresh_from_db()
+        self.assertEqual(pot.tanggal_tanam, date(2027, 1, 1))
+
     def test_unchanged_legacy_pot_code_is_valid_and_unlocked(self):
         pot = Pot.objects.create(
             kode_pot="POT 1", jenis_tanaman="Hanjeli", tanggal_tanam="2026-10-16",
@@ -551,6 +616,39 @@ class PotGrowthTests(AdminTestCase):
         return PertumbuhanPot.objects.create(
             pot=pot or self.pot, tanggal=day, tinggi_cm=height, jumlah_batang=stems,
         )
+
+    def test_measurement_before_planting_rejected_on_create_and_edit(self):
+        entry = self.entry()
+        before = list(self.pot.riwayat_pertumbuhan.values())
+        edit_url = reverse("administrasi:pertumbuhan_update", args=[self.pot.pk, entry.pk])
+        data = {"tanggal": "2026-10-20", "tinggi_cm": 99, "jumlah_batang": 9}
+        for url in (self.detail_url, edit_url):
+            with self.subTest(url=url):
+                response = self.client.post(url, data)
+                self.assertContains(response, "Tanggal pengukuran tidak boleh lebih awal dari tanggal tanam pot (2026-10-21).")
+                self.assertIn("tanggal", response.context["form"].errors)
+                self.assertEqual(response.context["form"].pot.pk, self.pot.pk)
+        self.assertEqual(list(self.pot.riwayat_pertumbuhan.values()), before)
+        # Form edit juga dapat memperoleh konteks pot dari instance-nya.
+        form = PertumbuhanPotForm(data, instance=entry)
+        self.assertFalse(form.is_valid())
+        self.assertIn("tanggal", form.errors)
+
+    def test_measurement_on_planting_date_allowed_on_create_and_edit(self):
+        entry = self.entry()
+        edit_url = reverse("administrasi:pertumbuhan_update", args=[self.pot.pk, entry.pk])
+        data = {"tanggal": "2026-10-21", "tinggi_cm": 10, "jumlah_batang": 1}
+        for url in (self.detail_url, edit_url):
+            self.assertRedirects(self.client.post(url, data), self.detail_url)
+        payload = self.client.get(self.api_url).json()
+        self.assertEqual([row["hari_ke"] for row in payload["riwayat_pertumbuhan"]], [0, 0])
+
+    def test_dataset_notice_describes_current_25_pot_seed(self):
+        page = self.client.get(self.detail_url)
+        self.assertContains(page, "25 pot, POT-1 sampai POT-25")
+        self.assertContains(page, "5 titik pengukuran mingguan")
+        self.assertContains(page, "hari ke-7, 14, 21, 28, dan 35")
+        self.assertNotContains(page, "termasuk tanggal mendatang")
 
     def test_append_keeps_old_entries_including_same_date(self):
         first = self.entry()

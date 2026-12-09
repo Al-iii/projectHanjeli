@@ -404,7 +404,7 @@ def _pot_environment(pot):
 @require_http_methods(["GET", "POST"])
 def pot_detail(request, kode_pot):
     pot = get_object_or_404(Pot.objects.select_related("device_terpasang"), pk=kode_pot)
-    form = PertumbuhanPotForm(request.POST if request.method == "POST" else None)
+    form = PertumbuhanPotForm(request.POST if request.method == "POST" else None, pot=pot)
     if request.method == "POST" and form.is_valid():
         entry = form.save(commit=False)
         entry.pot = pot
@@ -420,7 +420,7 @@ def pot_detail(request, kode_pot):
 @require_http_methods(["GET", "POST"])
 def pertumbuhan_update(request, kode_pot, log_id):
     entry = get_object_or_404(PertumbuhanPot.objects.select_related("pot"), pk=log_id, pot_id=kode_pot)
-    form = PertumbuhanPotForm(request.POST if request.method == "POST" else None, instance=entry)
+    form = PertumbuhanPotForm(request.POST if request.method == "POST" else None, instance=entry, pot=entry.pot)
     if request.method == "POST" and form.is_valid():
         form.save()
         return redirect("administrasi:pot_detail", kode_pot=kode_pot)

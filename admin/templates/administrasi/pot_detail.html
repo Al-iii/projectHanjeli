@@ -6,7 +6,7 @@
   <div><h1 class="h3 mb-1">{{ pot.kode_pot }} · {{ pot.jenis_tanaman }}</h1><p class="text-secondary mb-0">Catatan tinggi tanaman dan jumlah batang Hanjeli.</p></div>
   <a href="{% url 'administrasi:pot_update' pot.kode_pot %}" class="btn btn-outline-success">Edit informasi pot</a>
 </div>
-<p class="alert alert-info small">Data awal POT 1 dan POT-2 sampai POT-6 dari migrasi adalah <strong>dataset simulasi</strong>, termasuk tanggal mendatang. Ringkasan mengikuti tanggal catatan paling akhir; data contoh perlu dikoreksi/dihapus sebelum analisis pengukuran lapangan.</p>
+<p class="alert alert-info small">Dataset awal mencakup <strong>25 pot, POT-1 sampai POT-25</strong>, masing-masing dengan <strong>5 titik pengukuran mingguan</strong> kronologis pada hari ke-7, 14, 21, 28, dan 35 setelah tanam. Data ini merupakan <strong>dataset simulasi</strong>; gunakan pengukuran lapangan untuk analisis kondisi tanaman sebenarnya.</p>
 <div class="row g-3 mb-4">
   <div class="col-md-4"><div class="card h-100 border-0 shadow-sm"><div class="card-body"><div class="text-secondary small">Tinggi Tanaman Terkini</div><strong class="fs-3">{% if terkini %}{{ terkini.tinggi_cm|floatformat:1 }} cm{% else %}—{% endif %}</strong></div></div></div>
   <div class="col-md-4"><div class="card h-100 border-0 shadow-sm"><div class="card-body"><div class="text-secondary small">Jumlah Batang Hanjeli</div><strong class="fs-3">{% if terkini %}{{ terkini.jumlah_batang }} batang{% else %}—{% endif %}</strong></div></div></div>
