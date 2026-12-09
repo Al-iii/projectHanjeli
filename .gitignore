@@ -10,3 +10,6 @@ runs/
 .claude
 # Konfigurasi lokal (rahasia, jangan di-commit)
 .env
+
+# File kerja pengamatan (data, bukan kode)
+pengamatan_hanjeli*.xlsx
