@@ -387,6 +387,8 @@ class PaginationTests(TestCase):
         self.assertEqual(len(page3.context["events"]), 3)
         self.assertEqual(page3.context["perintah"].number, 2)
         self.assertContains(page3, "hal_perintah=2")  # link siram tetap membawa halaman perintah
+        tab_perintah = self.client.get(self.url, {"hal_siram": 1, "hal_perintah": 2, "tab": "perintah"})
+        self.assertContains(tab_perintah, "show active\" id=\"tab-perintah")
 
     def test_halaman_tidak_valid_aman(self):
         page = self.client.get(self.url, {"hal_siram": "abc", "hal_perintah": 999})

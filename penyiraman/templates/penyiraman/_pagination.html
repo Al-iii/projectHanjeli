@@ -5,7 +5,7 @@
   <nav aria-label="Halaman riwayat">
     <ul class="pagination pagination-sm mb-0">
       <li class="page-item {% if not page.has_previous %}disabled{% endif %}">
-        <a class="page-link" href="{% if page.has_previous %}?{{ param }}={{ page.previous_page_number }}&{{ other_param }}={{ other_value }}#riwayat{% else %}#riwayat{% endif %}" aria-label="Sebelumnya">&lsaquo;</a>
+        <a class="page-link" href="{% if page.has_previous %}?{{ param }}={{ page.previous_page_number }}&{{ other_param }}={{ other_value }}&tab={{ tab }}#riwayat{% else %}#riwayat{% endif %}" aria-label="Sebelumnya">&lsaquo;</a>
       </li>
       {% for n in page.paginator.get_elided_page_range %}
         {% if n == page.paginator.ELLIPSIS %}
@@ -13,11 +13,11 @@
         {% elif n == page.number %}
         <li class="page-item active" aria-current="page"><span class="page-link">{{ n }}</span></li>
         {% else %}
-        <li class="page-item"><a class="page-link" href="?{{ param }}={{ n }}&{{ other_param }}={{ other_value }}#riwayat">{{ n }}</a></li>
+        <li class="page-item"><a class="page-link" href="?{{ param }}={{ n }}&{{ other_param }}={{ other_value }}&tab={{ tab }}#riwayat">{{ n }}</a></li>
         {% endif %}
       {% endfor %}
       <li class="page-item {% if not page.has_next %}disabled{% endif %}">
-        <a class="page-link" href="{% if page.has_next %}?{{ param }}={{ page.next_page_number }}&{{ other_param }}={{ other_value }}#riwayat{% else %}#riwayat{% endif %}" aria-label="Berikutnya">&rsaquo;</a>
+        <a class="page-link" href="{% if page.has_next %}?{{ param }}={{ page.next_page_number }}&{{ other_param }}={{ other_value }}&tab={{ tab }}#riwayat{% else %}#riwayat{% endif %}" aria-label="Berikutnya">&rsaquo;</a>
       </li>
     </ul>
   </nav>
