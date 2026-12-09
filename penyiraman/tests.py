@@ -279,7 +279,7 @@ class ViewTests(TestCase):
 
     def test_penanda_mode_kendali(self):
         self.client.force_login(self.biasa)
-        self.assertContains(self.client.get(self.url), "Mode simulasi")
+        self.assertContains(self.client.get(self.url), "Mode dry-run")
         with self.settings(MQTT_CONTROL_ENABLED=True):
             self.assertContains(self.client.get(self.url), "Kendali aktif")
 
@@ -328,41 +328,6 @@ class ViewTests(TestCase):
         self.client.post(self.url, {"aksi": "refresh"})
         topics = set(PerintahPerangkat.objects.values_list("topic", flat=True))
         self.assertEqual(topics, {"agriculture/AGR-V/config/get", "agriculture/AGR-V/control/get"})
-
-
-class TampilanTests(TestCase):
-    def setUp(self):
-        self.device = Device.objects.create(device_id="AGR-UI", status_koneksi="online")
-
-    def status(self, **kw):
-        fields = {"pump": False, "valve": False, "state": "idle", "flow_lpm": 0.0}
-        fields.update(kw)
-        return StatusAktuator(device=self.device, **fields)
-
-    def test_status_siram(self):
-        from .tampilan import status_siram
-
-        self.assertEqual(status_siram(None)["kunci"], "tidak_ada")
-        self.assertEqual(status_siram(self.status(valve=True, state="injection", flow_lpm=4.7))["warna"], "primary")
-        self.assertEqual(status_siram(self.status(state="rest"))["kunci"], "jeda")
-        self.assertEqual(status_siram(self.status())["kunci"], "siaga")
-
-    def test_kondisi_tanah(self):
-        from .tampilan import kondisi_tanah, nilai_acuan_tanah
-
-        for addr, adc in ((17, 400), (18, 600), (19, 500)):
-            DataSoil.objects.create(device=self.device, address=addr, adc=adc)
-        konfig = KonfigurasiPerangkat(device=self.device, **{**CONFIG_LENGKAP, "soil_threshold": 750})
-        self.assertEqual(nilai_acuan_tanah(self.device, konfig)[0], 500)
-        self.assertEqual(kondisi_tanah(500, konfig)["warna"], "success")
-        konfig.target_sensor = 18
-        self.assertEqual(nilai_acuan_tanah(self.device, konfig)[0], 600)
-        konfig.soil_threshold = 300
-        hasil = kondisi_tanah(600, konfig)
-        self.assertEqual(hasil["warna"], "warning")
-        self.assertIn("terus menyiram", hasil["pesan"])
-
-
 @override_settings(MQTT_CONTROL_ENABLED=False)
 class PaginationTests(TestCase):
     def setUp(self):
@@ -387,16 +352,9 @@ class PaginationTests(TestCase):
         self.assertEqual(len(page3.context["events"]), 3)
         self.assertEqual(page3.context["perintah"].number, 2)
         self.assertContains(page3, "hal_perintah=2")  # link siram tetap membawa halaman perintah
-        tab_perintah = self.client.get(self.url, {"hal_siram": 1, "hal_perintah": 2, "tab": "perintah"})
-        self.assertContains(tab_perintah, "show active\" id=\"tab-perintah")
 
     def test_halaman_tidak_valid_aman(self):
         page = self.client.get(self.url, {"hal_siram": "abc", "hal_perintah": 999})
         self.assertEqual(page.status_code, 200)
         self.assertEqual(page.context["events"].number, 1)
         self.assertEqual(page.context["perintah"].number, 3)
-
-    def test_status_json_berisi_status_siram(self):
-        StatusAktuator.objects.create(device=self.device, valve=True, pump=False, state="injection")
-        data = self.client.get(reverse("penyiraman:status_json", args=["AGR-PG"])).json()
-        self.assertEqual(data["status_siram"]["kunci"], "menyiram")

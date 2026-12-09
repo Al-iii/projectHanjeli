@@ -1,253 +1,167 @@
 {% extends "base.html" %}
 {% block title %}Penyiraman {{ device.device_id }} | Smart Agriculture Hanjeli{% endblock %}
 
-{% block extra_head %}
-<style>
-  .hero-status { border-width: 1px; border-style: solid; transition: background-color .3s, border-color .3s; }
-  .hero-ikon { width: 56px; height: 56px; font-size: 1.75rem; }
-  .bar-tanah { height: 10px; position: relative; overflow: visible; }
-  .penanda-ambang { position: absolute; top: -5px; width: 3px; height: 20px; border-radius: 2px; transform: translateX(-50%); }
-  .chip-durasi.active { pointer-events: none; }
-  .tabel-riwayat td, .tabel-riwayat th { white-space: nowrap; }
-  .info-kecil { font-size: .8125rem; }
-</style>
-{% endblock %}
-
 {% block content %}
-{# ===== Kepala halaman ===== #}
-<nav class="mb-2"><a href="{% url 'penyiraman:daftar' %}" class="text-decoration-none small"><i class="bi bi-arrow-left me-1"></i>Semua perangkat</a></nav>
-<div class="d-flex flex-wrap justify-content-between align-items-start gap-2 mb-3">
+<nav class="mb-2"><a href="{% url 'penyiraman:daftar' %}" class="text-decoration-none"><i class="bi bi-arrow-left me-1"></i>Kelola Penyiraman</a></nav>
+<div class="d-flex flex-wrap justify-content-between align-items-center gap-2 mb-3">
   <div>
-    <h1 class="h3 mb-1">{{ device.device_id }}</h1>
-    <div class="d-flex flex-wrap gap-2 align-items-center">
-      <span class="badge rounded-pill {% if device.status_koneksi == 'online' %}text-bg-success{% else %}text-bg-danger{% endif %}" data-field="koneksi">
-        <i class="bi {% if device.status_koneksi == 'online' %}bi-wifi{% else %}bi-wifi-off{% endif %} me-1"></i>{{ device.get_status_koneksi_display }}
-      </span>
-      {% if kendali_aktif %}
-      <span class="badge rounded-pill bg-success-subtle text-success-emphasis border border-success-subtle" title="Tombol di halaman ini benar-benar mengendalikan perangkat"><i class="bi bi-broadcast me-1"></i>Kendali aktif</span>
-      {% else %}
-      <span class="badge rounded-pill bg-warning-subtle text-warning-emphasis border border-warning-subtle" title="Perintah hanya dicatat, tidak dikirim ke perangkat"><i class="bi bi-cone-striped me-1"></i>Mode simulasi</span>
-      {% endif %}
-      <span class="text-secondary small">Pot: {% for pot in pots %}{{ pot.kode_pot }}{% if not forloop.last %}, {% endif %}{% empty %}belum ada pot terpasang{% endfor %}</span>
-    </div>
+    <h1 class="h3 mb-1">{{ device.device_id }}
+      {% if kendali_aktif %}<span class="badge text-bg-danger align-middle fs-6">Kendali aktif: perintah dikirim ke perangkat</span>
+      {% else %}<span class="badge text-bg-warning align-middle fs-6">Mode dry-run: perintah tidak dikirim</span>{% endif %}
+    </h1>
+    <span class="text-secondary">Pot: {% for pot in pots %}{{ pot.kode_pot }} ({{ pot.jenis_tanaman }}){% if not forloop.last %}, {% endif %}{% empty %}belum ada pot terpasang{% endfor %}</span>
   </div>
   {% if user.is_staff %}
   <form method="post">{% csrf_token %}
     <input type="hidden" name="aksi" value="refresh">
-    <button class="btn btn-sm btn-outline-secondary" title="Minta perangkat mengirim ulang aturan dan status pompa"><i class="bi bi-arrow-repeat me-1"></i>Perbarui dari perangkat</button>
+    <button class="btn btn-outline-secondary"><i class="bi bi-arrow-repeat me-1"></i>Minta ulang status perangkat</button>
   </form>
   {% endif %}
 </div>
 
 {% for message in messages %}
-<div class="alert alert-{% if message.tags == 'error' %}danger{% else %}{{ message.tags }}{% endif %} alert-dismissible fade show d-flex align-items-start gap-2" role="alert">
-  <i class="bi {% if message.tags == 'success' %}bi-check-circle{% elif message.tags == 'error' %}bi-x-octagon{% elif message.tags == 'warning' %}bi-exclamation-triangle{% else %}bi-info-circle{% endif %} mt-1"></i>
-  <div>{{ message }}</div>
-  <button type="button" class="btn-close" data-bs-dismiss="alert" aria-label="Tutup"></button>
+<div class="alert alert-{% if message.tags == 'error' %}danger{% else %}{{ message.tags }}{% endif %} alert-dismissible fade show" role="alert">
+  {{ message }}<button type="button" class="btn-close" data-bs-dismiss="alert" aria-label="Tutup"></button>
 </div>
 {% endfor %}
 
-<div id="panel" data-json-url="{% url 'penyiraman:status_json' device.device_id %}">
-
-{# ===== Status utama ===== #}
-<section class="hero-status rounded-3 p-3 mb-3 d-flex flex-wrap align-items-center gap-3 bg-{{ siram.warna }}-subtle border-{{ siram.warna }}-subtle" id="hero" aria-live="polite">
-  <div class="hero-ikon rounded-circle d-flex align-items-center justify-content-center bg-body text-{{ siram.warna }}-emphasis" id="hero-ikon-wrap">
-    <i class="bi {{ siram.ikon }}" id="hero-ikon"></i>
-  </div>
-  <div class="flex-grow-1">
-    <div class="fs-4 fw-semibold text-{{ siram.warna }}-emphasis" id="hero-label">{{ siram.label }}</div>
-    <div class="text-{{ siram.warna }}-emphasis" id="hero-ket">{{ siram.keterangan }}</div>
-  </div>
-  <div class="text-end {% if not aktif %}d-none{% endif %}" id="hero-sesi">
-    <div class="fs-4 fw-semibold font-monospace text-{{ siram.warna }}-emphasis" id="hero-waktu">{% if aktif %}{{ aktif.berjalan }} dtk{% endif %}</div>
-    <div class="small text-{{ siram.warna }}-emphasis" id="hero-pemicu">{% if aktif %}{{ aktif.pemicu }}{% if aktif.target %} · target {{ aktif.target }} dtk{% endif %}{% endif %}</div>
-    <div class="progress mt-1 {% if not aktif.target %}d-none{% endif %}" style="height:4px;width:160px" id="hero-progress-wrap">
-      <div class="progress-bar bg-primary" id="hero-progress" style="width:0%"></div>
-    </div>
-  </div>
-</section>
+<div class="row g-3 mb-3" id="status-panel" data-json-url="{% url 'penyiraman:status_json' device.device_id %}">
+  <div class="col-sm-6 col-xl-3"><div class="card h-100"><div class="card-body">
+    <div class="text-secondary small">Koneksi</div>
+    <div class="fs-5 fw-semibold" data-field="koneksi">{{ device.get_status_koneksi_display }}</div>
+  </div></div></div>
+  <div class="col-sm-6 col-xl-3"><div class="card h-100"><div class="card-body">
+    <div class="text-secondary small">Pompa / Valve</div>
+    <div class="fs-5 fw-semibold" data-field="aktuator">{% if status %}{{ status.pump|yesno:"Menyala,Mati,-" }} / {{ status.valve|yesno:"Terbuka,Tertutup,-" }}{% else %}-{% endif %}</div>
+  </div></div></div>
+  <div class="col-sm-6 col-xl-3"><div class="card h-100"><div class="card-body">
+    <div class="text-secondary small">State / Debit</div>
+    <div class="fs-5 fw-semibold" data-field="state">{% if status %}{{ status.state|default:"-" }} / {{ status.flow_lpm|default_if_none:"-" }} L/menit{% else %}-{% endif %}</div>
+  </div></div></div>
+  <div class="col-sm-6 col-xl-3"><div class="card h-100"><div class="card-body">
+    <div class="text-secondary small">Penyiraman berjalan</div>
+    <div class="fs-5 fw-semibold" data-field="event">-</div>
+  </div></div></div>
+</div>
 
 <div class="row g-3">
-  {# ===== Aturan otomatis ===== #}
   <div class="col-lg-7">
-    <section class="card h-100">
-      <div class="card-body">
-        <div class="d-flex justify-content-between align-items-start gap-2 mb-2">
-          <h2 class="h5 mb-0">Aturan otomatis</h2>
-          {% if konfig %}
-            {% if konfig.auto_mode %}
-            <span class="badge rounded-pill bg-success-subtle text-success-emphasis border border-success-subtle"><i class="bi bi-robot me-1"></i>Otomatis aktif</span>
-            {% else %}
-            <span class="badge rounded-pill bg-warning-subtle text-warning-emphasis border border-warning-subtle"><i class="bi bi-hand-index me-1"></i>Manual saja</span>
-            {% endif %}
-          {% endif %}
-        </div>
-        <p class="mb-1">{{ aturan }}</p>
-        {% if konfig and not konfig.auto_mode %}
-        <p class="info-kecil text-warning-emphasis mb-2"><i class="bi bi-exclamation-triangle me-1"></i>Mode otomatis mati: tanaman hanya disiram lewat tombol Siram manual.</p>
-        {% endif %}
-
-        {# Kondisi tanah dibanding ambang #}
-        <div class="mt-3" id="tanah">
-          <div class="d-flex flex-wrap justify-content-between column-gap-3 info-kecil mb-1">
-            <span class="text-secondary">Kelembapan tanah · <span data-field="tanah-sumber">{{ sumber_tanah }}</span></span>
-            {% if tanah %}<span class="fw-semibold text-{{ tanah.warna }}-emphasis" data-field="tanah-label">{{ tanah.label }}</span>{% endif %}
-          </div>
-          {% if tanah %}
-          <div class="progress bar-tanah" role="progressbar" aria-label="Nilai tanah {{ nilai_tanah }} dari ambang {{ konfig.soil_threshold }}" aria-valuenow="{{ nilai_tanah }}" aria-valuemin="0" aria-valuemax="1023">
-            <div class="progress-bar bg-{{ tanah.warna }}" data-field="tanah-bar" style="width: {{ tanah.persen }}%"></div>
-            <span class="penanda-ambang bg-dark" style="left: {{ tanah.persen_ambang }}%" title="Ambang {{ konfig.soil_threshold }}"></span>
-          </div>
-          <div class="d-flex flex-wrap justify-content-between column-gap-2 info-kecil text-secondary mt-1">
-            <span>Basah · 0</span>
-            <span>Sekarang <strong class="text-body" data-field="tanah-nilai">{{ nilai_tanah }}</strong> · ambang <strong class="text-body">{{ konfig.soil_threshold }}</strong></span>
-            <span>1023 · Kering</span>
-          </div>
-          <p class="info-kecil mt-2 mb-0 text-{{ tanah.warna }}-emphasis" data-field="tanah-pesan">{{ tanah.pesan }}</p>
-          {% else %}
-          <p class="info-kecil text-secondary mb-0">{{ sumber_tanah }}.</p>
-          {% endif %}
-        </div>
-
-        <hr>
-        <div class="d-flex justify-content-between align-items-center">
-          <span class="info-kecil text-secondary">{% if konfig %}Dilaporkan perangkat {{ konfig.dilaporkan_pada|date:"d M Y H:i" }}{% else %}Nilai form di bawah adalah default dokumen firmware.{% endif %}</span>
-          <button class="btn btn-sm btn-outline-secondary" type="button" data-bs-toggle="collapse" data-bs-target="#form-aturan" aria-expanded="{{ buka_form_aturan|yesno:'true,false' }}" aria-controls="form-aturan">
-            <i class="bi bi-sliders me-1"></i>Ubah aturan
-          </button>
-        </div>
-
-        <div class="collapse {% if buka_form_aturan %}show{% endif %}" id="form-aturan">
-          <form method="post" class="mt-3" novalidate data-konfirmasi="Kirim perubahan aturan ke perangkat?">{% csrf_token %}
-            <input type="hidden" name="aksi" value="config">
-            {% if form_config.non_field_errors %}<div class="alert alert-danger">{{ form_config.non_field_errors }}</div>{% endif %}
-            <div class="form-check form-switch mb-3">
-              {{ form_config.auto_mode }}
-              <label class="form-check-label fw-semibold" for="{{ form_config.auto_mode.id_for_label }}">{{ form_config.auto_mode.label }}</label>
-              <div class="form-text">{{ form_config.auto_mode.help_text }}</div>
-            </div>
-            <div class="row g-3">
-              {% for field in form_config %}{% if field.name != "auto_mode" %}
-              <div class="col-sm-6">
-                <label class="form-label mb-1" for="{{ field.id_for_label }}">{{ field.label }}</label>
-                {{ field }}
-                {% if field.errors %}<div class="text-danger small mt-1"><i class="bi bi-x-circle me-1"></i>{{ field.errors|join:" " }}</div>
-                {% elif field.help_text %}<div class="form-text">{{ field.help_text }}</div>{% endif %}
-              </div>
-              {% endif %}{% endfor %}
-            </div>
-            {% if user.is_staff %}
-            <div class="d-flex gap-2 mt-3">
-              <button class="btn btn-success"><i class="bi bi-send me-1"></i>Kirim perubahan</button>
-              <button class="btn btn-link text-secondary" type="button" data-bs-toggle="collapse" data-bs-target="#form-aturan">Batal</button>
-            </div>
-            <p class="info-kecil text-secondary mt-2 mb-0">Hanya nilai yang berubah yang dikirim. Aturan baru berlaku setelah perangkat melaporkan ulang.</p>
-            {% else %}
-            <p class="text-secondary mt-3 mb-0">Hanya staf yang dapat mengubah aturan.</p>
-            {% endif %}
-          </form>
-        </div>
+    <div class="card h-100">
+      <div class="card-header bg-white">
+        <h2 class="h5 mb-0">Aturan penyiraman (firmware)</h2>
+        <small class="text-secondary">
+          {% if konfig %}Dilaporkan perangkat {{ konfig.dilaporkan_pada|date:"d M Y H:i:s"|default:"-" }}.{% else %}Parameter belum diterima dari perangkat; nilai di bawah adalah default dokumen.{% endif %}
+          Perubahan dikirim ke <code>config/set</code> dan baru berlaku setelah perangkat melaporkan ulang.
+        </small>
       </div>
-    </section>
+      <div class="card-body">
+        <form method="post" novalidate>{% csrf_token %}
+          <input type="hidden" name="aksi" value="config">
+          {% if form_config.non_field_errors %}<div class="alert alert-danger">{{ form_config.non_field_errors }}</div>{% endif %}
+          <div class="form-check form-switch mb-3">
+            {{ form_config.auto_mode }}
+            <label class="form-check-label" for="{{ form_config.auto_mode.id_for_label }}">{{ form_config.auto_mode.label }}</label>
+            <div class="form-text">{{ form_config.auto_mode.help_text }}</div>
+          </div>
+          <div class="row g-3">
+            {% for field in form_config %}{% if field.name != "auto_mode" %}
+            <div class="col-md-6">
+              <label class="form-label" for="{{ field.id_for_label }}">{{ field.label }}</label>
+              {{ field }}
+              {% if field.errors %}<div class="text-danger small">{{ field.errors|join:" " }}</div>{% endif %}
+              {% if field.help_text %}<div class="form-text">{{ field.help_text }}</div>{% endif %}
+            </div>
+            {% endif %}{% endfor %}
+          </div>
+          {% if user.is_staff %}
+          <button class="btn btn-success mt-3"><i class="bi bi-send me-1"></i>Kirim perubahan</button>
+          {% else %}
+          <p class="text-secondary mt-3 mb-0">Hanya staf yang dapat mengubah parameter.</p>
+          {% endif %}
+        </form>
+      </div>
+    </div>
   </div>
 
-  {# ===== Siram manual ===== #}
   <div class="col-lg-5">
-    <section class="card h-100">
-      <div class="card-body d-flex flex-column">
-        <h2 class="h5 mb-1">Siram manual</h2>
-        <p class="info-kecil text-secondary mb-3">Buka valve sekali untuk durasi tertentu.{% if konfig and konfig.auto_mode %} Mode otomatis sedang aktif; menurut dokumentasi firmware, perintah manual paling andal saat mode otomatis dimatikan.{% endif %}</p>
+    <div class="card h-100">
+      <div class="card-header bg-white">
+        <h2 class="h5 mb-0">Siram manual</h2>
+        <small class="text-secondary">Menurut dokumentasi firmware, perintah dari cloud berlaku saat mode otomatis nonaktif.</small>
+      </div>
+      <div class="card-body">
         {% if user.is_staff %}
-        <form method="post" novalidate id="form-siram" data-konfirmasi="Siram sekarang selama {durasi} detik?">{% csrf_token %}
+        <form method="post" class="mb-3" novalidate>{% csrf_token %}
           <input type="hidden" name="aksi" value="pump_on">
-          <div class="mb-2 d-flex flex-wrap gap-2" role="group" aria-label="Pilih durasi cepat">
-            {% for d in durasi_cepat %}
-            <button type="button" class="btn btn-sm btn-outline-primary chip-durasi" data-durasi="{{ d }}">{{ d }} dtk</button>
-            {% endfor %}
+          <label class="form-label" for="{{ form_pompa.duration.id_for_label }}">{{ form_pompa.duration.label }}</label>
+          <div class="input-group">
+            {{ form_pompa.duration }}
+            <button class="btn btn-primary"><i class="bi bi-droplet-fill me-1"></i>Siram sekarang</button>
           </div>
-          <label class="form-label mb-1" for="{{ form_pompa.duration.id_for_label }}">Durasi (detik)</label>
-          {{ form_pompa.duration }}
-          {% if form_pompa.duration.errors %}<div class="text-danger small mt-1"><i class="bi bi-x-circle me-1"></i>{{ form_pompa.duration.errors|join:" " }}</div>
-          {% else %}<div class="form-text">1 sampai 600 detik.</div>{% endif %}
-          <button class="btn btn-primary w-100 mt-3 py-2"><i class="bi bi-droplet-fill me-1"></i>Siram sekarang</button>
+          {% if form_pompa.duration.errors %}<div class="text-danger small">{{ form_pompa.duration.errors|join:" " }}</div>{% endif %}
         </form>
-        <form method="post" class="mt-2" data-konfirmasi="Hentikan penyiraman sekarang?">{% csrf_token %}
+        <form method="post">{% csrf_token %}
           <input type="hidden" name="aksi" value="pump_off">
-          <button class="btn btn-outline-danger w-100"><i class="bi bi-stop-circle me-1"></i>Hentikan penyiraman</button>
+          <button class="btn btn-outline-danger w-100"><i class="bi bi-stop-circle me-1"></i>Matikan pompa</button>
         </form>
         {% else %}
         <p class="text-secondary mb-0">Hanya staf yang dapat mengendalikan pompa.</p>
         {% endif %}
       </div>
-    </section>
+    </div>
   </div>
 </div>
 
-{# ===== Riwayat ===== #}
-<section class="card mt-3" id="riwayat">
-  <div class="card-header bg-body d-flex flex-wrap justify-content-between align-items-center gap-2">
-    <h2 class="h5 mb-0">Riwayat</h2>
-    <ul class="nav nav-pills nav-sm" role="tablist">
-      <li class="nav-item" role="presentation">
-        <button class="nav-link py-1 {% if request.GET.tab != "perintah" %}active{% endif %}" data-bs-toggle="pill" data-bs-target="#tab-siram" type="button" role="tab">Penyiraman <span class="badge text-bg-light ms-1">{{ events.paginator.count }}</span></button>
-      </li>
-      <li class="nav-item" role="presentation">
-        <button class="nav-link py-1 {% if request.GET.tab == "perintah" %}active{% endif %}" data-bs-toggle="pill" data-bs-target="#tab-perintah" type="button" role="tab">Perintah <span class="badge text-bg-light ms-1">{{ perintah.paginator.count }}</span></button>
-      </li>
-    </ul>
-  </div>
-  <div class="tab-content">
-    <div class="tab-pane fade {% if request.GET.tab != "perintah" %}show active{% endif %}" id="tab-siram" role="tabpanel">
+<div class="row g-3 mt-1" id="riwayat">
+  <div class="col-xl-6">
+    <div class="card h-100">
+      <div class="card-header bg-white"><h2 class="h5 mb-0">Riwayat penyiraman</h2></div>
       <div class="table-responsive">
-        <table class="table table-hover align-middle mb-0 tabel-riwayat">
+        <table class="table table-sm align-middle mb-0">
           <thead class="table-light"><tr><th>Mulai</th><th>Durasi</th><th>Volume</th><th>Pemicu</th></tr></thead>
           <tbody>
             {% for e in events %}
             <tr>
-              <td>{{ e.mulai|date:"d M Y, H:i:s" }}</td>
-              <td>{% if e.selesai %}{{ e.durasi_detik }} dtk{% else %}<span class="badge rounded-pill bg-primary-subtle text-primary-emphasis"><i class="bi bi-droplet-fill me-1"></i>berjalan</span>{% endif %}</td>
-              <td>{% if e.volume_liter %}{{ e.volume_liter }} L{% else %}<span class="text-secondary" title="Debit belum terukur untuk sesi singkat">-</span>{% endif %}</td>
-              <td>
-                {% if e.pemicu == "manual" %}<span class="badge rounded-pill bg-primary-subtle text-primary-emphasis"><i class="bi bi-hand-index me-1"></i>Manual</span>
-                {% else %}<span class="badge rounded-pill bg-success-subtle text-success-emphasis"><i class="bi bi-robot me-1"></i>Otomatis</span>{% endif %}
-              </td>
+              <td>{{ e.mulai|date:"d M Y H:i:s" }}</td>
+              <td>{% if e.selesai %}{{ e.durasi_detik }} dtk{% else %}<span class="badge text-bg-info">berjalan</span>{% endif %}</td>
+              <td>{% if e.volume_liter is not None %}{{ e.volume_liter }} L{% else %}-{% endif %}</td>
+              <td>{{ e.get_pemicu_display }}</td>
             </tr>
             {% empty %}
-            <tr><td colspan="4" class="text-center text-secondary py-4"><i class="bi bi-droplet d-block fs-3 mb-1"></i>Penyiraman akan tercatat di sini setiap kali valve atau pompa menyala.</td></tr>
+            <tr><td colspan="4" class="text-center text-secondary py-3">Belum ada penyiraman tercatat.</td></tr>
             {% endfor %}
           </tbody>
         </table>
       </div>
-      {% include "penyiraman/_pagination.html" with tab="siram" page=events param="hal_siram" other_param="hal_perintah" other_value=perintah.number %}
+      {% include "penyiraman/_pagination.html" with page=events param="hal_siram" other_param="hal_perintah" other_value=perintah.number %}
     </div>
-
-    <div class="tab-pane fade {% if request.GET.tab == "perintah" %}show active{% endif %}" id="tab-perintah" role="tabpanel">
+  </div>
+  <div class="col-xl-6">
+    <div class="card h-100">
+      <div class="card-header bg-white"><h2 class="h5 mb-0">Riwayat perintah</h2></div>
       <div class="table-responsive">
-        <table class="table table-hover align-middle mb-0 tabel-riwayat">
+        <table class="table table-sm align-middle mb-0">
           <thead class="table-light"><tr><th>Waktu</th><th>Perintah</th><th>Isi</th><th>Status</th><th>Oleh</th></tr></thead>
           <tbody>
             {% for p in perintah %}
             <tr>
-              <td>{{ p.dibuat_pada|date:"d M Y, H:i:s" }}</td>
+              <td>{{ p.dibuat_pada|date:"d M H:i:s" }}</td>
               <td>{{ p.get_jenis_display }}</td>
-              <td><code class="small">{% if p.payload %}{% for k, v in p.payload.items %}{{ k }}={{ v }}{% if not forloop.last %}, {% endif %}{% endfor %}{% else %}-{% endif %}</code></td>
+              <td><code class="small">{% if p.payload %}{{ p.payload }}{% else %}-{% endif %}</code></td>
               <td>
-                {% if p.status == "terkirim" %}<span class="badge rounded-pill bg-success-subtle text-success-emphasis"><i class="bi bi-check2 me-1"></i>Terkirim</span>
-                {% elif p.status == "gagal" %}<span class="badge rounded-pill bg-danger-subtle text-danger-emphasis" title="{{ p.pesan_error }}"><i class="bi bi-x me-1"></i>Gagal</span>
-                {% else %}<span class="badge rounded-pill bg-warning-subtle text-warning-emphasis"><i class="bi bi-cone-striped me-1"></i>Simulasi</span>{% endif %}
+                <span class="badge {% if p.status == 'terkirim' %}text-bg-success{% elif p.status == 'gagal' %}text-bg-danger{% else %}text-bg-warning{% endif %}" {% if p.pesan_error %}title="{{ p.pesan_error }}"{% endif %}>{{ p.get_status_display }}</span>
               </td>
               <td>{{ p.user.username|default:"-" }}</td>
             </tr>
             {% empty %}
-            <tr><td colspan="5" class="text-center text-secondary py-4"><i class="bi bi-send d-block fs-3 mb-1"></i>Perintah dari halaman ini akan tercatat di sini.</td></tr>
+            <tr><td colspan="5" class="text-center text-secondary py-3">Belum ada perintah.</td></tr>
             {% endfor %}
           </tbody>
         </table>
       </div>
-      {% include "penyiraman/_pagination.html" with tab="perintah" page=perintah param="hal_perintah" other_param="hal_siram" other_value=events.number %}
+      {% include "penyiraman/_pagination.html" with page=perintah param="hal_perintah" other_param="hal_siram" other_value=events.number %}
     </div>
   </div>
-</section>
 </div>
 {% endblock %}
 
@@ -255,90 +169,23 @@
 <script src="https://cdn.jsdelivr.net/npm/bootstrap@5.3.3/dist/js/bootstrap.bundle.min.js"></script>
 <script>
 (() => {
-  const kendaliAktif = {{ kendali_aktif|yesno:"true,false" }};
-
-  // Konfirmasi sebelum mengirim perintah ke perangkat sungguhan.
-  document.querySelectorAll("form[data-konfirmasi]").forEach((form) => {
-    form.addEventListener("submit", (ev) => {
-      if (!kendaliAktif) return;
-      const durasi = form.querySelector("[name=duration]")?.value || "";
-      if (!window.confirm(form.dataset.konfirmasi.replace("{durasi}", durasi))) ev.preventDefault();
-    });
-  });
-
-  // Chip durasi cepat.
-  const inputDurasi = document.getElementById("{{ form_pompa.duration.id_for_label }}");
-  const chips = document.querySelectorAll(".chip-durasi");
-  const tandaiChip = () => chips.forEach((c) => {
-    const aktif = c.dataset.durasi === String(inputDurasi?.value);
-    c.classList.toggle("active", aktif);
-    c.setAttribute("aria-pressed", aktif);
-  });
-  chips.forEach((c) => c.addEventListener("click", () => { inputDurasi.value = c.dataset.durasi; tandaiChip(); }));
-  inputDurasi?.addEventListener("input", tandaiChip);
-  tandaiChip();
-
-  // Pembaruan status tiap 5 detik + hitung mundur sesi.
-  const panel = document.getElementById("panel");
-  const warnaList = ["primary", "warning", "secondary", "success", "danger"];
-  let sesi = null, sesiDiterima = 0;
-
-  function gantiWarna(el, prefix, warna, suffix = "") {
-    warnaList.forEach((w) => el.classList.remove(`${prefix}${w}${suffix}`));
-    el.classList.add(`${prefix}${warna}${suffix}`);
-  }
-  const fmt = (dtk) => dtk >= 60 ? `${Math.floor(dtk / 60)}:${String(dtk % 60).padStart(2, "0")}` : `${dtk} dtk`;
-
-  function renderSesi() {
-    const wrap = document.getElementById("hero-sesi");
-    if (!sesi) { wrap.classList.add("d-none"); return; }
-    wrap.classList.remove("d-none");
-    const berjalan = sesi.berjalan + Math.round((Date.now() - sesiDiterima) / 1000);
-    document.getElementById("hero-waktu").textContent = fmt(berjalan);
-    document.getElementById("hero-pemicu").textContent = sesi.pemicu + (sesi.target ? ` · target ${fmt(sesi.target)}` : "");
-    const pw = document.getElementById("hero-progress-wrap");
-    if (sesi.target) {
-      pw.classList.remove("d-none");
-      document.getElementById("hero-progress").style.width = `${Math.min(100, Math.round(berjalan / sesi.target * 100))}%`;
-    } else { pw.classList.add("d-none"); }
-  }
-
+  const panel = document.getElementById("status-panel");
+  const set = (name, text) => { panel.querySelector(`[data-field="${name}"]`).textContent = text; };
+  const yesno = (v, y, n) => v === true ? y : v === false ? n : "-";
   async function refresh() {
     try {
       const res = await fetch(panel.dataset.jsonUrl, { headers: { Accept: "application/json" } });
       if (!res.ok) return;
       const d = await res.json();
-      const s = d.status_siram;
-      const hero = document.getElementById("hero");
-      gantiWarna(hero, "bg-", s.warna, "-subtle");
-      gantiWarna(hero, "border-", s.warna, "-subtle");
-      ["hero-label", "hero-ket", "hero-waktu", "hero-pemicu"].forEach((id) => gantiWarna(document.getElementById(id), "text-", s.warna, "-emphasis"));
-      gantiWarna(document.getElementById("hero-ikon-wrap"), "text-", s.warna, "-emphasis");
-      document.getElementById("hero-ikon").className = `bi ${s.ikon}`;
-      document.getElementById("hero-label").textContent = s.label;
-      document.getElementById("hero-ket").textContent = s.keterangan;
-
-      const k = document.querySelector('[data-field="koneksi"]');
-      const online = d.status_koneksi === "online";
-      k.className = `badge rounded-pill ${online ? "text-bg-success" : "text-bg-danger"}`;
-      k.innerHTML = `<i class="bi ${online ? "bi-wifi" : "bi-wifi-off"} me-1"></i>${online ? "Online" : "Offline"}`;
-
-      if (d.tanah && d.tanah.nilai != null && d.tanah.warna) {
-        const set = (f, v) => { const el = document.querySelector(`[data-field="${f}"]`); if (el) el.textContent = v; };
-        set("tanah-nilai", d.tanah.nilai); set("tanah-label", d.tanah.label);
-        set("tanah-pesan", d.tanah.pesan); set("tanah-sumber", d.tanah.sumber);
-        const bar = document.querySelector('[data-field="tanah-bar"]');
-        if (bar) { bar.style.width = `${d.tanah.persen}%`; gantiWarna(bar, "bg-", d.tanah.warna); }
-        ["tanah-label", "tanah-pesan"].forEach((f) => {
-          const el = document.querySelector(`[data-field="${f}"]`); if (el) gantiWarna(el, "text-", d.tanah.warna, "-emphasis");
-        });
+      set("koneksi", d.status_koneksi === "online" ? "Online" : "Offline");
+      if (d.aktuator) {
+        set("aktuator", `${yesno(d.aktuator.pump, "Menyala", "Mati")} / ${yesno(d.aktuator.valve, "Terbuka", "Tertutup")}`);
+        set("state", `${d.aktuator.state || "-"} / ${d.aktuator.flow_lpm ?? "-"} L/menit`);
       }
-      sesi = d.sesi; sesiDiterima = Date.now(); renderSesi();
+      set("event", d.event_aktif ? `Sejak ${new Date(d.event_aktif.mulai).toLocaleTimeString("id-ID")} (${d.event_aktif.pemicu})` : "Tidak ada");
     } catch (e) { /* biarkan nilai terakhir */ }
   }
-  {% if aktif %}sesi = { berjalan: {{ aktif.berjalan }}, target: {{ aktif.target|default:"null" }}, pemicu: "{{ aktif.pemicu|escapejs }}" }; sesiDiterima = Date.now();{% endif %}
-  renderSesi();
-  setInterval(renderSesi, 1000);
+  refresh();
   setInterval(refresh, 5000);
 })();
 </script>
