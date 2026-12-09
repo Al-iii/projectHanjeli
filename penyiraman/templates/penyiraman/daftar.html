@@ -19,7 +19,7 @@
           <th>Mode</th>
           <th>Ambang ADC</th>
           <th>Siklus</th>
-          <th>Pompa</th>
+          <th>Status air</th>
           <th>Penyiraman terakhir</th>
           <th></th>
         </tr>
@@ -29,21 +29,17 @@
         <tr>
           <td>
             <div class="fw-semibold">{{ b.device.device_id }}</div>
-            <span class="badge {% if b.device.status_koneksi == 'online' %}text-bg-success{% else %}text-bg-secondary{% endif %}">{{ b.device.get_status_koneksi_display }}</span>
+            <span class="badge rounded-pill {% if b.device.status_koneksi == 'online' %}text-bg-success{% else %}text-bg-danger{% endif %}">{{ b.device.get_status_koneksi_display }}</span>
           </td>
           <td>{% for pot in b.device.pots.all %}{{ pot.kode_pot }}{% if not forloop.last %}, {% endif %}{% empty %}<span class="text-secondary">-</span>{% endfor %}</td>
           {% if b.konfig %}
-          <td>{% if b.konfig.auto_mode %}<span class="badge text-bg-primary">Otomatis</span>{% else %}<span class="badge text-bg-warning">Manual</span>{% endif %}</td>
+          <td>{% if b.konfig.auto_mode %}<span class="badge rounded-pill bg-success-subtle text-success-emphasis border border-success-subtle"><i class="bi bi-robot me-1"></i>Otomatis</span>{% else %}<span class="badge rounded-pill bg-warning-subtle text-warning-emphasis border border-warning-subtle"><i class="bi bi-hand-index me-1"></i>Manual saja</span>{% endif %}</td>
           <td>&gt; {{ b.konfig.soil_threshold }}</td>
           <td>{{ b.konfig.pulse_sec }} dtk / jeda {{ b.konfig.rest_sec }} dtk</td>
           {% else %}
           <td colspan="3" class="text-secondary">Parameter belum diterima dari perangkat</td>
           {% endif %}
-          <td>
-            {% if b.status and b.status.pump %}<span class="badge text-bg-info">Menyala</span>
-            {% elif b.status %}<span class="badge text-bg-light border">Mati</span>
-            {% else %}<span class="text-secondary">-</span>{% endif %}
-          </td>
+          <td><span class="badge rounded-pill bg-{{ b.siram.warna }}-subtle text-{{ b.siram.warna }}-emphasis border border-{{ b.siram.warna }}-subtle"><i class="bi {{ b.siram.ikon }} me-1"></i>{{ b.siram.label }}</span></td>
           <td>
             {% if b.event %}{{ b.event.mulai|date:"d M Y H:i" }} <small class="text-secondary">({{ b.event.get_pemicu_display }})</small>
             {% else %}<span class="text-secondary">Belum ada</span>{% endif %}

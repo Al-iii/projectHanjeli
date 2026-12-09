@@ -4,6 +4,7 @@ from django.conf import settings
 from django.contrib import messages
 from django.contrib.auth.decorators import login_required
 from django.core.exceptions import PermissionDenied
+from django.core.paginator import Paginator
 from django.http import JsonResponse
 from django.shortcuts import get_object_or_404, redirect, render
 from django.utils import timezone
@@ -13,6 +14,7 @@ from admin.models import Device
 from . import publisher
 from .forms import KonfigurasiForm, PompaForm
 from .models import EventPenyiraman, KonfigurasiPerangkat, PerintahPerangkat
+from .tampilan import info_event_aktif, kalimat_aturan, kondisi_tanah, nilai_acuan_tanah, status_siram
 from .protocol import (
     DEFAULT_CONFIG,
     KEY_CONFIG,
@@ -29,10 +31,18 @@ PESAN_STATUS = {
     PerintahPerangkat.STATUS_TERKIRIM: (messages.SUCCESS, "{jenis} terkirim ke perangkat."),
     PerintahPerangkat.STATUS_DRY_RUN: (
         messages.WARNING,
-        "{jenis} dicatat sebagai dry-run; MQTT_CONTROL_ENABLED belum aktif sehingga tidak dikirim.",
+        "{jenis} hanya dicatat karena halaman dalam mode simulasi. "
+        "Isi MQTT_CONTROL_ENABLED=true di file .env untuk mengendalikan perangkat.",
     ),
-    PerintahPerangkat.STATUS_GAGAL: (messages.ERROR, "{jenis} gagal dikirim: {error}"),
+    PerintahPerangkat.STATUS_GAGAL: (
+        messages.ERROR, "{jenis} gagal dikirim ke broker ({error}). Cek koneksi internet, lalu coba lagi."),
 }
+PER_HALAMAN = 10
+DURASI_CEPAT = (15, 30, 60, 120)
+
+
+def _halaman(request, queryset, param):
+    return Paginator(queryset, PER_HALAMAN).get_page(request.GET.get(param))
 
 
 def _laporkan(request, log):
@@ -63,10 +73,12 @@ def daftar(request):
     )
     baris = []
     for device in devices:
+        status = getattr(device, "status_aktuator", None)
         baris.append({
             "device": device,
             "konfig": getattr(device, "konfigurasi", None),
-            "status": getattr(device, "status_aktuator", None),
+            "status": status,
+            "siram": status_siram(status),
             "event": device.event_penyiraman.first(),
         })
     return render(request, "penyiraman/daftar.html", {"baris": baris})
@@ -133,18 +145,34 @@ def detail(request, device_id):
         else:
             messages.error(request, "Aksi tidak dikenal.")
 
+    status = getattr(device, "status_aktuator", None)
+    nilai_tanah, sumber_tanah = nilai_acuan_tanah(device, konfig)
     context = {
         "device": device,
         "konfig": konfig,
-        "status": getattr(device, "status_aktuator", None),
+        "status": status,
+        "siram": status_siram(status),
+        "aktif": _event_aktif(device, konfig),
+        "nilai_tanah": nilai_tanah,
+        "sumber_tanah": sumber_tanah,
+        "tanah": kondisi_tanah(nilai_tanah, konfig),
+        "aturan": kalimat_aturan(konfig),
         "pots": device.pots.all(),
         "form_config": form_config,
         "form_pompa": form_pompa,
-        "events": device.event_penyiraman.all()[:20],
-        "perintah": device.perintah.select_related("user")[:20],
+        "buka_form_aturan": form_config.is_bound and not form_config.is_valid(),
+        "durasi_cepat": DURASI_CEPAT,
+        "events": _halaman(request, device.event_penyiraman.all(), "hal_siram"),
+        "perintah": _halaman(request, device.perintah.select_related("user"), "hal_perintah"),
         "kendali_aktif": getattr(settings, "MQTT_CONTROL_ENABLED", False),
     }
     return render(request, "penyiraman/detail.html", context)
+
+
+def _event_aktif(device, konfig):
+    event = device.event_penyiraman.filter(selesai__isnull=True).first()
+    perintah_on = device.perintah.filter(jenis=PerintahPerangkat.JENIS_PUMP_ON).first()
+    return info_event_aktif(event, perintah_on, konfig)
 
 
 def _iso(value):
@@ -157,9 +185,17 @@ def status_json(request, device_id):
     konfig = _konfigurasi(device)
     status = getattr(device, "status_aktuator", None)
     event = device.event_penyiraman.filter(selesai__isnull=True).first()
+    aktif = _event_aktif(device, konfig)
+    nilai_tanah, sumber_tanah = nilai_acuan_tanah(device, konfig)
     return JsonResponse({
         "device_id": device.pk,
         "status_koneksi": device.status_koneksi,
+        "status_siram": status_siram(status),
+        "tanah": {"nilai": nilai_tanah, "sumber": sumber_tanah, **(kondisi_tanah(nilai_tanah, konfig) or {})},
+        "sesi": (
+            {"berjalan": aktif["berjalan"], "target": aktif["target"], "pemicu": aktif["pemicu"]}
+            if aktif else None
+        ),
         "konfigurasi": (
             {**{key: getattr(konfig, key) for key in KEY_CONFIG}, "dilaporkan_pada": _iso(konfig.dilaporkan_pada)}
             if konfig else None
