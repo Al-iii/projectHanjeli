@@ -10,3 +10,8 @@ runs/
 .claude
 # Konfigurasi lokal (rahasia, jangan di-commit)
 .env
+
+# File sementara SQLite (jangan di-commit: bisa merusak database orang lain)
+db.sqlite3-journal
+db.sqlite3-wal
+db.sqlite3-shm
