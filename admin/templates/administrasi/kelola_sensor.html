@@ -160,6 +160,7 @@
       const wateringList = document.getElementById("watering-alert-list");
       let lastWateringAlerts = null;
       const refreshInterval = 5000;
+      const requestTimeout = 8000;
       const historyBody = document.getElementById("sensor-history-body");
       const filterButtons = document.querySelectorAll("#history-filters button");
       const previousButton = document.getElementById("history-prev");
@@ -326,6 +327,7 @@
         const controller = new AbortController();
         activeRequest = controller;
         const sequence = ++requestSequence;
+        const timeout = window.setTimeout(() => controller.abort(), requestTimeout);
         updateNavigation(true);
         try {
           const url = new URL(main.dataset.jsonUrl, window.location.href);
@@ -356,10 +358,13 @@
           setText(document.getElementById("table-count"), `${data.summary.total} perangkat`);
           setText(refreshStatus, `Polling browser terakhir ${new Date().toLocaleTimeString("id-ID")}. Waktu pembacaan sensor ada pada kolom Telemetry Terakhir (WIB).`);
         } catch (error) {
-          if (sequence !== requestSequence || error.name === "AbortError") return;
+          if (sequence !== requestSequence) return;
           console.error("Gagal memperbarui data sensor:", error);
-          setText(refreshStatus, "Pembaruan gagal. Mencoba kembali secara otomatis.");
+          setText(refreshStatus, error.name === "AbortError"
+            ? "Batas waktu pembaruan habis. Mencoba kembali secara otomatis."
+            : "Pembaruan gagal. Mencoba kembali secara otomatis.");
         } finally {
+          window.clearTimeout(timeout);
           if (sequence === requestSequence) {
             activeRequest = null;
             updateNavigation();

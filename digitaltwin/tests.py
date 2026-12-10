@@ -51,6 +51,11 @@ class SensorApiTests(TestCase):
 
 
 class GrowthTests(TestCase):
+    def setUp(self):
+        # Migrasi mengisi pot contoh; tes ini butuh daftar pot kosong.
+        from admin.models import Pot
+        Pot.objects.all().delete()
+
     def test_height_interpolation_and_clamp(self):
         self.assertEqual(services.height_at(0), 0)
         self.assertEqual(services.height_at(7), 3)
@@ -91,6 +96,11 @@ class GrowthTests(TestCase):
 
 
 class IntegrationTests(TestCase):
+    def setUp(self):
+        # Migrasi mengisi pot contoh; tes ini butuh daftar pot kosong.
+        from admin.models import Pot
+        Pot.objects.all().delete()
+
     def _pots(self):
         from datetime import date
         from admin.models import Pot

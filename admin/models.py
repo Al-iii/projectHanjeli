@@ -70,6 +70,19 @@ class Pot(models.Model):
         return f"{self.kode_pot} - {self.jenis_tanaman}"
 
 
+class PertumbuhanPot(models.Model):
+    """Satu pengukuran pertumbuhan pot; pembaruan ditambahkan sebagai catatan baru."""
+
+    pot = models.ForeignKey(Pot, on_delete=models.CASCADE, related_name="riwayat_pertumbuhan")
+    tanggal = models.DateField()
+    tinggi_cm = models.FloatField()
+    jumlah_batang = models.PositiveIntegerField()
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        ordering = ["tanggal", "id"]
+
+
 class DataWeather(models.Model):
     """Snapshot weather terbaru dari satu perangkat."""
 

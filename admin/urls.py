@@ -45,5 +45,10 @@ urlpatterns += [
     path("pot/create/", views.pot_create, name="pot_create"),
     path("pot/<str:kode_pot>/edit/", views.pot_update, name="pot_update"),
     path("pot/<str:kode_pot>/delete/", views.pot_delete, name="pot_delete"),
+    path("pot/<str:kode_pot>/", views.pot_detail, name="pot_detail"),
+    path("pot/<str:kode_pot>/pertumbuhan/<int:log_id>/edit/", views.pertumbuhan_update, name="pertumbuhan_update"),
+    path("pot/<str:kode_pot>/pertumbuhan/<int:log_id>/delete/", views.pertumbuhan_delete, name="pertumbuhan_delete"),
+    path("api/pots/", views.api_pots, name="api_pots"),
+    path("api/pots/<str:kode_pot>/growth/", views.api_pot_growth, name="api_pot_growth"),
 ]
 

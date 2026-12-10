@@ -13,10 +13,17 @@ os.environ.setdefault("DJANGO_SETTINGS_MODULE", "hanjeli.settings")
 django.setup()
 
 from admin.models import DataSoil, DataWeather, Device  # noqa: E402
+from django.conf import settings  # noqa: E402
 from mqtt_receiver.mqtt_client import save_telemetry  # noqa: E402
+from penyiraman.protocol import TOPIC_CONFIG, TOPIC_CONTROL_STATE  # noqa: E402
+from penyiraman.services import (  # noqa: E402
+    perbarui_dari_telemetry,
+    simpan_config,
+    simpan_control_state,
+)
 
-BROKER_HOST = "mqtt.sikc.net"
-BROKER_PORT = 1883
+BROKER_HOST = settings.MQTT_BROKER_HOST
+BROKER_PORT = settings.MQTT_BROKER_PORT
 CLIENT_ID = os.getenv("MQTT_CLIENT_ID") or f"hanjeli-worker-{uuid.uuid4().hex[:12]}"
 DEVICE_TOPIC = "agriculture/#"
 
@@ -42,19 +49,24 @@ def on_message(client, userdata, message):
     if len(parts) < 3 or parts[0] != "agriculture":
         return
 
-    # Topic kontrol/config bukan sumber data sensor yang disimpan worker.
-    if message.topic.endswith(("/config", "/control/state")):
-        logger.debug("Topic diabaikan: %s", message.topic)
-        return
-
     device_id = parts[1]
+    # Cocokkan suffix persis: topik perintah dari cloud (config/set, config/get,
+    # control/set, control/get) juga diterima karena subscribe agriculture/#
+    # dan harus diabaikan.
+    suffix = "/".join(parts[2:])
     try:
-        if message.topic.endswith("/status"):
+        if suffix == "status":
             status = message.payload.decode("utf-8").strip().lower()
             process_status(device_id, status)
-        elif message.topic.endswith("/telemetry"):
+        elif suffix == "telemetry":
             payload = json.loads(message.payload.decode("utf-8"))
             process_telemetry(device_id, payload)
+        elif suffix == TOPIC_CONFIG:
+            simpan_config(device_id, json.loads(message.payload.decode("utf-8")))
+            logger.info("Config tersimpan untuk %s", device_id)
+        elif suffix == TOPIC_CONTROL_STATE:
+            simpan_control_state(device_id, json.loads(message.payload.decode("utf-8")))
+            logger.info("Status aktuator tersimpan untuk %s", device_id)
         else:
             logger.debug("Suffix topic tidak ditangani: %s", message.topic)
     except (UnicodeDecodeError, json.JSONDecodeError, KeyError, TypeError, ValueError) as exc:
@@ -130,6 +142,8 @@ def process_telemetry(topic_device_id, payload):
 
     # Administrasi memakai snapshot; dashboard memakai riwayat Telemetry.
     save_telemetry({**payload, "device_id": device_id})
+    # Status pompa/valve + deteksi event penyiraman (buka/tutup sesi pompa).
+    perbarui_dari_telemetry(device, payload)
     logger.info("Telemetry tersimpan untuk %s", device_id)
 
 
@@ -141,6 +155,10 @@ def main():
     )
     client.on_connect = on_connect
     client.on_message = on_message
+    if settings.MQTT_USERNAME:
+        client.username_pw_set(settings.MQTT_USERNAME, settings.MQTT_PASSWORD)
+    if settings.MQTT_USE_TLS:
+        client.tls_set()
     client.reconnect_delay_set(min_delay=1, max_delay=30)
     client.connect(BROKER_HOST, BROKER_PORT, keepalive=60)
     client.loop_forever()

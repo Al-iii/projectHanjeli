@@ -15,9 +15,9 @@
     <ul class="sidebar-menu">
         <li><a href="{% url 'dashboard_main' %}" {% if m.url_name == 'dashboard_main' %}class="current" aria-current="page"{% endif %}><span class="menu-icon">▦</span>Dashboard</a></li>
         <li><a href="{% url 'administrasi:kelola_sensor' %}" {% if m.url_name == 'kelola_sensor' or m.url_name|slice:":7" == 'device_' %}class="current" aria-current="page"{% endif %}><span class="menu-icon">◉</span>Kelola Sensor</a></li>
-        <li><a href="{% url 'administrasi:pot_list' %}" {% if m.url_name|slice:":4" == 'pot_' %}class="current" aria-current="page"{% endif %}><span class="menu-icon">▣</span>Kelola Pot</a></li>
+        <li><a href="{% url 'administrasi:pot_list' %}" {% if m.url_name|slice:":4" == 'pot_' or m.url_name|slice:":12" == 'pertumbuhan_' %}class="current" aria-current="page"{% endif %}><span class="menu-icon">▣</span>Kelola Pot</a></li>
         <li><div class="menu-item disabled"><span class="menu-icon">⌁</span><span>Prediksi Pertumbuhan <small>Segera hadir</small></span></div></li>
-        <li><div class="menu-item disabled"><span class="menu-icon">💧</span><span>Smart Irrigation <small>Segera hadir</small></span></div></li>
+        <li><a href="{% url 'penyiraman:daftar' %}" {% if m.namespace == 'penyiraman' %}class="current" aria-current="page"{% endif %}><span class="menu-icon">💧</span>Smart Irrigation</a></li>
     </ul>
 </aside>
 {% endwith %}

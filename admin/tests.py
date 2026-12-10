@@ -1,15 +1,20 @@
 import json
-from datetime import datetime, timezone as datetime_timezone
+from datetime import date, datetime, timezone as datetime_timezone
+from importlib import import_module
 from types import SimpleNamespace
+from unittest.mock import patch
 
+from django.db import IntegrityError, connection
+from django.db.migrations.executor import MigrationExecutor
 from django.test import Client, SimpleTestCase, TestCase, TransactionTestCase
 from django.urls import resolve, reverse
+from django.utils import timezone
 
 from mqtt_receiver.models import Telemetry
 
-from .models import DataSoil, DataWeather, Device, Pot
+from .models import DataSoil, DataWeather, Device, Pot, PertumbuhanPot
 from .forms import PotForm
-from .views import klasifikasi_status_tanah
+from .views import klasifikasi_status_tanah, natural_pot_sort_key
 
 
 class SoilClassificationTests(SimpleTestCase):
@@ -25,7 +30,14 @@ class SoilClassificationTests(SimpleTestCase):
                 self.assertEqual(klasifikasi_status_tanah(adc), expected)
 
 
-class SensorMonitoringTests(TestCase):
+class AdminTestCase(TestCase):
+    @classmethod
+    def setUpTestData(cls):
+        # Isolasi fixture dari seed migrasi, hanya di database test Django.
+        Pot.objects.all().delete()
+
+
+class SensorMonitoringTests(AdminTestCase):
     def setUp(self):
         self.device = Device.objects.create(device_id="TEST-SENSOR", status_koneksi="online")
         self.pot = Pot.objects.create(
@@ -178,7 +190,7 @@ class SensorMonitoringTests(TestCase):
         self.assertFalse(Pot.objects.filter(pk="POT-NEW").exists())
 
 
-class WateringAlertTests(TestCase):
+class WateringAlertTests(AdminTestCase):
     def assert_alerts(self, expected, query=None):
         payload = self.client.get("/sensor/data/", query or {}).json()
         page = self.client.get("/sensor/", query or {})
@@ -265,7 +277,7 @@ class WateringAlertTests(TestCase):
         self.assertEqual(payload["sensor_history"][0]["status_tanah"], "Basah")
 
 
-class DeviceCrudTests(TestCase):
+class DeviceCrudTests(AdminTestCase):
     def setUp(self):
         self.device = Device.objects.create(device_id="TEST-DEVICE")
         self.edit_url = reverse("administrasi:device_update", args=[self.device.pk])
@@ -370,7 +382,54 @@ class DeviceCrudTests(TestCase):
         self.assertNotContains(page, 'href="#"')
 
 
-class PotCodeValidationTests(TestCase):
+class PotNaturalSortingTests(AdminTestCase):
+    def test_pot_table_and_sensor_history_use_natural_order(self):
+        device = Device.objects.create(device_id="SORT-DEVICE")
+        expected = ["POT 1", "POT-2", "POT-10", "POT-11"]
+        for code in reversed(expected):
+            Pot.objects.create(
+                kode_pot=code, jenis_tanaman="Hanjeli", tanggal_tanam="2026-11-24",
+                fase_pertumbuhan="Bibit", device_terpasang=device,
+            )
+        page = self.client.get("/sensor/pot/")
+        self.assertEqual(page.status_code, 200)
+        self.assertEqual([pot.kode_pot for pot in page.context["pots"]], expected)
+        html = " ".join(page.content.decode().split())
+        positions = []
+        for number, code in enumerate(expected, start=1):
+            detail_url = reverse("administrasi:pot_detail", args=[code])
+            row_cells = f'<td>{number}</td> <td><a href="{detail_url}">{code}</a></td>'
+            self.assertIn(row_cells, html)
+            positions.append(html.index(row_cells))
+        self.assertEqual(positions, sorted(positions))
+
+        Telemetry.objects.create(device_id=device.pk, soil_adc=1500)
+        payload = self.client.get("/sensor/data/").json()
+        self.assertEqual(payload["sensor_history"][0]["pots"], expected)
+        sensor_page = self.client.get("/sensor/")
+        self.assertEqual(sensor_page.context["sensor_history"][0]["pots"], expected)
+
+    def test_separators_case_and_leading_zeros_have_stable_order(self):
+        codes = ["POT_10", "pot-2", "POT_2", "POT-2", "POT-02", "POT 2", " pot__1 "]
+        pots = [Pot(kode_pot=code) for code in codes]
+        expected = [" pot__1 ", "POT 2", "POT-02", "POT-2", "pot-2", "POT_2", "POT_10"]
+        for items in (pots, list(reversed(pots))):
+            self.assertEqual(
+                [pot.kode_pot for pot in sorted(items, key=natural_pot_sort_key)],
+                expected,
+            )
+
+    def test_multiple_numeric_parts_and_codes_without_numbers(self):
+        codes = ["POT-2-B10", "POT-10", "POT-2-B2", "POT", "10", "2", ""]
+        self.assertEqual(
+            [pot.kode_pot for pot in sorted(
+                [Pot(kode_pot=code) for code in codes], key=natural_pot_sort_key,
+            )],
+            ["", "2", "10", "POT", "POT-2-B2", "POT-2-B10", "POT-10"],
+        )
+
+
+class PotCodeValidationTests(AdminTestCase):
     def data(self, code):
         return {
             "kode_pot": code, "jenis_tanaman": "Hanjeli", "tanggal_tanam": "2026-11-24",
@@ -392,14 +451,14 @@ class PotCodeValidationTests(TestCase):
         for name in ("pot_update", "pot_delete"):
             self.assertEqual(self.client.get(reverse("administrasi:" + name, args=["Pot-01_A"])).status_code, 200)
 
-    def test_legacy_pot_code_stays_locked_and_editable(self):
+    def test_unchanged_legacy_pot_code_is_valid_and_unlocked(self):
         pot = Pot.objects.create(
             kode_pot="POT 1", jenis_tanaman="Hanjeli", tanggal_tanam="2026-10-16",
             fase_pertumbuhan="Bibit",
         )
         form = PotForm(instance=pot)
-        self.assertTrue(form.fields["kode_pot"].disabled)
-        data = self.data("FORGED/ID")
+        self.assertFalse(form.fields["kode_pot"].disabled)
+        data = self.data("  POT 1  ")
         data["fase_pertumbuhan"] = "Vegetatif"
         self.assertRedirects(self.client.post(
             reverse("administrasi:pot_update", args=[pot.pk]), data,
@@ -408,6 +467,393 @@ class PotCodeValidationTests(TestCase):
         self.assertEqual(pot.kode_pot, "POT 1")
         self.assertEqual(pot.fase_pertumbuhan, "Vegetatif")
         self.assertEqual(Pot.objects.count(), 1)
+
+    def test_rename_preserves_growth_device_and_natural_order(self):
+        device = Device.objects.create(device_id="RENAME-DEVICE")
+        pot = Pot.objects.create(**{**self.data("POT 1"), "device_terpasang": device})
+        for code in ("POT-11", "POT-2", "POT-10"):
+            Pot.objects.create(**{**self.data(code), "device_terpasang": None})
+        for day in ("2026-11-24", "2026-12-01"):
+            PertumbuhanPot.objects.create(pot=pot, tanggal=day, tinggi_cm=21, jumlah_batang=4)
+        fields = ("id", "tanggal", "tinggi_cm", "jumlah_batang", "created_at")
+        original = list(pot.riwayat_pertumbuhan.values_list(*fields))
+        for old_code, new_code in (("POT 1", "POT-1"), ("POT-1", "pot-1")):
+            url = reverse("administrasi:pot_update", args=[old_code])
+            page = self.client.get(url)
+            widget = str(page.context["form"]["kode_pot"])
+            self.assertNotIn("disabled", widget)
+            self.assertNotIn("readonly", widget)
+            data = self.data("  " + new_code + "  ")
+            data["device_terpasang"] = device.pk
+            self.assertRedirects(self.client.post(url, data), "/sensor/pot/")
+            self.assertFalse(Pot.objects.filter(pk=old_code).exists())
+            renamed = Pot.objects.get(pk=new_code)
+            self.assertEqual(renamed.device_terpasang_id, device.pk)
+            self.assertEqual(list(renamed.riwayat_pertumbuhan.values_list(*fields)), original)
+            connection.check_constraints()
+            self.assertEqual(Pot.objects.count(), 4)
+            page = self.client.get(reverse("administrasi:pot_detail", args=[new_code]))
+            self.assertEqual(len(page.context["riwayat"]), 2)
+            payload = self.client.get(reverse("administrasi:api_pot_growth", args=[new_code])).json()
+            self.assertEqual([row["id"] for row in payload["riwayat_pertumbuhan"]], [row[0] for row in original])
+            self.assertEqual(payload["pot"]["kode_pot"], new_code)
+            expected = [new_code, "POT-2", "POT-10", "POT-11"]
+            self.assertEqual([p.pk for p in self.client.get("/sensor/pot/").context["pots"]], expected)
+            self.assertEqual([p["kode_pot"] for p in self.client.get("/sensor/api/pots/").json()["pots"]], expected)
+
+    def test_duplicate_codes_rejected_case_insensitively_on_create_and_edit(self):
+        for code in ("POT-1", "POT-2"):
+            Pot.objects.create(**{**self.data(code), "device_terpasang": None})
+        for url in (reverse("administrasi:pot_create"), reverse("administrasi:pot_update", args=["POT-1"])):
+            for code in ("POT-2", "pot-2", " PoT-2 "):
+                page = self.client.post(url, self.data(code))
+                self.assertContains(page, "Kode pot sudah digunakan oleh pot lain")
+                self.assertIn("kode_pot", page.context["form"].errors)
+        self.assertEqual(set(Pot.objects.values_list("pk", flat=True)), {"POT-1", "POT-2"})
+
+    def test_invalid_edit_cannot_change_code_or_metadata(self):
+        pot = Pot.objects.create(**{**self.data("POT-1"), "device_terpasang": None})
+        url = reverse("administrasi:pot_update", args=[pot.pk])
+        for code in ("", "   ", "BAD/ID", "BAD ID", "BAD?ID", "BAD#ID", "BAD%2FID", "BAD\\ID"):
+            data = self.data(code)
+            data["fase_pertumbuhan"] = "Vegetatif"
+            page = self.client.post(url, data)
+            self.assertEqual(page.status_code, 200)
+            self.assertIn("kode_pot", page.context["form"].errors)
+        pot.refresh_from_db()
+        self.assertEqual(pot.fase_pertumbuhan, "Bibit")
+        self.assertEqual(Pot.objects.count(), 1)
+
+    def test_rename_rolls_back_if_history_update_fails(self):
+        pot = Pot.objects.create(**{**self.data("POT-1"), "device_terpasang": None})
+        log = PertumbuhanPot.objects.create(pot=pot, tanggal="2026-11-24", tinggi_cm=21, jumlah_batang=4)
+        with patch("admin.views.PertumbuhanPot.objects.filter") as mocked:
+            mocked.return_value.update.side_effect = IntegrityError("simulated write failure")
+            page = self.client.post(reverse("administrasi:pot_update", args=[pot.pk]), self.data("POT-NEW"))
+        self.assertContains(page, "Perubahan gagal disimpan")
+        self.assertTrue(Pot.objects.filter(pk=pot.pk).exists())
+        self.assertFalse(Pot.objects.filter(pk="POT-NEW").exists())
+        log.refresh_from_db()
+        self.assertEqual(log.pot_id, pot.pk)
+        connection.check_constraints()
+
+
+class PotGrowthTests(AdminTestCase):
+    def setUp(self):
+        self.pot = Pot.objects.create(
+            kode_pot="POT 1", jenis_tanaman="Hanjeli", tanggal_tanam=date(2026, 10, 21),
+            fase_pertumbuhan="Bibit", keterangan="Tanaman uji",
+        )
+        self.detail_url = reverse("administrasi:pot_detail", args=[self.pot.pk])
+        self.api_url = reverse("administrasi:api_pot_growth", args=[self.pot.pk])
+
+    def entry(self, day="2026-10-28", height=20.5, stems=4, pot=None):
+        return PertumbuhanPot.objects.create(
+            pot=pot or self.pot, tanggal=day, tinggi_cm=height, jumlah_batang=stems,
+        )
+
+    def test_append_keeps_old_entries_including_same_date(self):
+        first = self.entry()
+        for day, height in (("2026-11-04", 33), ("2026-11-04", 34)):
+            self.assertRedirects(self.client.post(self.detail_url, {
+                "tanggal": day, "tinggi_cm": height, "jumlah_batang": 5,
+            }), self.detail_url)
+        first.refresh_from_db()
+        self.assertEqual(first.tinggi_cm, 20.5)
+        entries = list(self.pot.riwayat_pertumbuhan.all())
+        self.assertEqual([row.tinggi_cm for row in entries], [20.5, 33, 34])
+        page = self.client.get(self.detail_url)
+        self.assertEqual(list(page.context["riwayat"]), list(reversed(entries)))
+        self.assertEqual(page.context["terkini"].pk, entries[-1].pk)
+        self.assertContains(page, "34.0 cm")
+        self.assertEqual(page.context["form"]["tanggal"].value(), timezone.localdate())
+
+    def test_invalid_values_never_create_or_overwrite_entries(self):
+        first = self.entry()
+        edit_url = reverse("administrasi:pertumbuhan_update", args=[self.pot.pk, first.pk])
+        cases = [("tinggi_cm", value) for value in ("0", "-2", "nan", "inf", "abc", "")]
+        cases += [("jumlah_batang", value) for value in ("0", "-1", "2.5", "abc", "")]
+        cases += [("tanggal", "2026-02-30"), ("tanggal", "")]
+        for url in (self.detail_url, edit_url):
+            for field, value in cases:
+                with self.subTest(url=url, field=field, value=value):
+                    data = {"tanggal": "2026-11-04", "tinggi_cm": 33, "jumlah_batang": 5, field: value}
+                    page = self.client.post(url, data)
+                    self.assertEqual(page.status_code, 200)
+                    self.assertIn(field, page.context["form"].errors)
+        first.refresh_from_db()
+        self.assertEqual(first.tinggi_cm, 20.5)
+        self.assertEqual(first.tanggal, date(2026, 10, 28))
+        self.assertEqual(first.jumlah_batang, 4)
+        self.assertEqual(PertumbuhanPot.objects.count(), 1)
+
+    def test_edit_and_delete_affect_only_selected_entry_and_refresh_latest(self):
+        older = self.entry()
+        newer = self.entry("2026-11-04", 33, 5)
+        edit_url = reverse("administrasi:pertumbuhan_update", args=[self.pot.pk, older.pk])
+        self.assertContains(self.client.get(edit_url), 'value="2026-10-28"')
+        self.assertRedirects(self.client.post(edit_url, {
+            "tanggal": "2026-11-11", "tinggi_cm": 48.5, "jumlah_batang": 7,
+        }), self.detail_url)
+        self.assertEqual(PertumbuhanPot.objects.count(), 2)
+        newer.refresh_from_db()
+        self.assertEqual(newer.tinggi_cm, 33)
+        self.assertEqual(self.client.get(self.api_url).json()["terkini"]["tinggi_cm"], 48.5)
+        delete_url = reverse("administrasi:pertumbuhan_delete", args=[self.pot.pk, older.pk])
+        self.assertEqual(self.client.get(delete_url).status_code, 200)
+        self.assertEqual(PertumbuhanPot.objects.count(), 2)
+        self.assertEqual(self.client.delete(delete_url).status_code, 405)
+        self.assertRedirects(self.client.post(delete_url), self.detail_url)
+        self.assertTrue(PertumbuhanPot.objects.filter(pk=newer.pk).exists())
+        self.assertEqual(self.client.get(self.api_url).json()["terkini"]["tinggi_cm"], 33)
+        self.assertEqual(self.client.get("/sensor/api/pots/").json()["pots"][0]["jumlah_catatan"], 1)
+
+    def test_entry_must_belong_to_pot_in_url(self):
+        other = Pot.objects.create(
+            kode_pot="POT-2", jenis_tanaman="Hanjeli", tanggal_tanam=date(2026, 10, 21),
+            fase_pertumbuhan="Bibit",
+        )
+        entry = self.entry(pot=other)
+        for name in ("pertumbuhan_update", "pertumbuhan_delete"):
+            for pot_code, entry_id in ((self.pot.pk, entry.pk), (other.pk, entry.pk + 1000)):
+                url = reverse("administrasi:" + name, args=[pot_code, entry_id])
+                self.assertEqual(self.client.get(url).status_code, 404)
+                self.assertEqual(self.client.post(url, {}).status_code, 404)
+        self.assertTrue(PertumbuhanPot.objects.filter(pk=entry.pk, pot=other).exists())
+
+    def test_growth_writes_require_csrf_and_get_has_no_side_effects(self):
+        entry = self.entry()
+        csrf_client = Client(enforce_csrf_checks=True)
+        urls = [self.detail_url] + [reverse("administrasi:" + name, args=[self.pot.pk, entry.pk])
+                                   for name in ("pertumbuhan_update", "pertumbuhan_delete")]
+        for url in urls:
+            self.assertContains(csrf_client.get(url), "csrfmiddlewaretoken")
+            self.assertEqual(csrf_client.post(url, {}).status_code, 403)
+        self.assertEqual(PertumbuhanPot.objects.count(), 1)
+        self.assertRedirects(csrf_client.post(urls[-1], {
+            "csrfmiddlewaretoken": csrf_client.cookies["csrftoken"].value,
+        }), self.detail_url)
+        self.assertEqual(PertumbuhanPot.objects.count(), 0)
+
+    def test_natural_list_and_api_show_latest_by_date_then_id(self):
+        for code in ("POT-11", "POT-10", "POT-2"):
+            Pot.objects.create(kode_pot=code, jenis_tanaman="Hanjeli", tanggal_tanam=date(2026, 10, 21), fase_pertumbuhan="Bibit")
+        self.entry("2026-11-04", 33, 5)
+        self.entry("2026-11-04", 34, 6)
+        self.entry("2026-10-28", 20.5, 4)
+        page = self.client.get("/sensor/pot/")
+        expected = ["POT 1", "POT-2", "POT-10", "POT-11"]
+        self.assertEqual([pot.pk for pot in page.context["pots"]], expected)
+        self.assertContains(page, "34.0 cm")
+        self.assertContains(page, "6 batang")
+        self.assertContains(page, f'href="{self.detail_url}"', count=2)
+        payload = self.client.get("/sensor/api/pots/").json()["pots"]
+        self.assertEqual([pot["kode_pot"] for pot in payload], expected)
+        self.assertEqual(payload[0]["tinggi_terkini_cm"], 34)
+        self.assertEqual(payload[0]["jumlah_batang_terkini"], 6)
+        self.assertEqual(payload[0]["tanggal_update_terakhir"], "2026-11-04")
+        self.assertEqual(payload[0]["jumlah_catatan"], 3)
+        self.assertIsNone(payload[1]["tinggi_terkini_cm"])
+        self.assertIsNone(payload[1]["jumlah_batang_terkini"])
+        self.assertIsNone(payload[1]["tanggal_update_terakhir"])
+        self.assertEqual(payload[1]["jumlah_catatan"], 0)
+
+    def test_growth_api_chronology_metadata_and_read_only_contract(self):
+        last = self.entry("2026-11-04", 33, 5)
+        first = self.entry("2026-10-21", 12, 3)
+        middle = self.entry("2026-10-28", 20.5, 4)
+        latest = self.entry("2026-11-04", 34, 6)
+        response = self.client.get(self.api_url)
+        self.assertIn("no-store", response.headers["Cache-Control"])
+        payload = response.json()
+        self.assertEqual([row["id"] for row in payload["riwayat_pertumbuhan"]], [first.pk, middle.pk, last.pk, latest.pk])
+        self.assertEqual([row["hari_ke"] for row in payload["riwayat_pertumbuhan"]], [0, 7, 14, 14])
+        self.assertEqual(payload["terkini"], {"tinggi_cm": 34, "jumlah_batang": 6, "tanggal": "2026-11-04"})
+        self.assertEqual(payload["pot"], {
+            "kode_pot": "POT 1", "jenis_tanaman": "Hanjeli", "tanggal_tanam": "2026-10-21",
+            "umur_hari": max(0, (timezone.localdate() - self.pot.tanggal_tanam).days),
+            "fase_pertumbuhan": "Bibit", "keterangan": "Tanaman uji",
+        })
+        for url in (self.api_url, "/sensor/api/pots/"):
+            self.assertEqual(self.client.post(url, {}).status_code, 405)
+            self.assertEqual(self.client.delete(url).status_code, 405)
+        self.assertEqual(PertumbuhanPot.objects.count(), 4)
+        self.assertEqual(Pot.objects.count(), 1)
+
+    def test_empty_growth_no_devices_and_missing_pot(self):
+        self.assertContains(self.client.get(self.detail_url), "Belum ada catatan pertumbuhan.")
+        payload = self.client.get(self.api_url).json()
+        self.assertIsNone(payload["terkini"])
+        self.assertEqual(payload["riwayat_pertumbuhan"], [])
+        env = payload["lingkungan"]
+        self.assertIsNone(env["device_id"])
+        self.assertIsNone(env["suhu_c"])
+        self.assertFalse(env["fallback"])
+        self.assertEqual(env["status_tanah_dominan"], "Belum ada data")
+        self.assertEqual([row["channel"] for row in env["soil_channels"]], [17, 18, 19])
+        self.assertTrue(all(row["adc"] is None and row["status"] is None for row in env["soil_channels"]))
+        response = self.client.get("/sensor/api/pots/MISSING/growth/")
+        self.assertEqual(response.status_code, 404)
+        self.assertEqual(response.json(), {"error": "Pot tidak ditemukan."})
+        self.assertEqual(self.client.get("/sensor/pot/MISSING/").status_code, 404)
+
+    def test_linked_offline_device_has_priority_and_independent_channels(self):
+        device = Device.objects.create(device_id="LINKED", status_koneksi="offline")
+        other = Device.objects.create(device_id="OTHER", status_koneksi="online")
+        DataWeather.objects.create(device=other, temp=99, rh=99)
+        DataWeather.objects.create(device=device, temp=25.2, rh=61.1)
+        for channel, adc in ((17, 820), (18, 1650), (19, 2710)):
+            DataSoil.objects.create(device=device, address=channel, adc=adc)
+        self.pot.device_terpasang = device
+        self.pot.save()
+        env = self.client.get(self.api_url).json()["lingkungan"]
+        self.assertEqual(env["device_id"], "LINKED")
+        self.assertEqual(env["status_koneksi"], "offline")
+        self.assertFalse(env["fallback"])
+        self.assertEqual(env["suhu_c"], 25.2)
+        self.assertEqual(env["kelembapan_udara_persen"], 61.1)
+        self.assertEqual([(row["channel"], row["adc"], row["status"]) for row in env["soil_channels"]],
+                         [(17, 820, "Basah"), (18, 1650, "Normal"), (19, 2710, "Kering")])
+        self.assertEqual(env["status_tanah_dominan"], "Kering")
+        DataSoil.objects.filter(device=device, address=17).update(adc=2500)
+        self.assertEqual(self.client.get(self.api_url).json()["lingkungan"]["status_tanah_dominan"], "Normal")
+
+    def test_environment_fallback_prefers_data_then_online_then_recency(self):
+        Device.objects.create(device_id="EMPTY", status_koneksi="online")
+        offline = Device.objects.create(device_id="OFFLINE", status_koneksi="offline")
+        DataSoil.objects.create(device=offline, address=17, adc=2800)
+        self.assertEqual(self.client.get(self.api_url).json()["lingkungan"]["device_id"], offline.pk)
+        online = Device.objects.create(device_id="ONLINE", status_koneksi="online")
+        first = DataWeather.objects.create(device=online, temp=25)
+        DataWeather.objects.filter(pk=first.pk).update(diperbarui_pada=datetime(2026, 10, 1, tzinfo=datetime_timezone.utc))
+        self.assertEqual(self.client.get(self.api_url).json()["lingkungan"]["device_id"], online.pk)
+        newer = Device.objects.create(device_id="NEWER", status_koneksi="online")
+        DataWeather.objects.create(device=newer, temp=26)
+        env = self.client.get(self.api_url).json()["lingkungan"]
+        self.assertEqual(env["device_id"], newer.pk)
+        self.assertTrue(env["fallback"])
+        self.assertEqual(env["suhu_c"], 26)
+
+    def test_deleting_pot_cascades_only_its_growth(self):
+        self.entry()
+        other = Pot.objects.create(kode_pot="POT-2", jenis_tanaman="Hanjeli", tanggal_tanam=date(2026, 10, 21), fase_pertumbuhan="Bibit")
+        survivor = self.entry(pot=other)
+        self.assertRedirects(self.client.post(reverse("administrasi:pot_delete", args=[self.pot.pk])), "/sensor/pot/")
+        self.assertEqual(list(PertumbuhanPot.objects.values_list("pk", flat=True)), [survivor.pk])
+
+
+class PotGrowthSeedTests(AdminTestCase):
+    def setUp(self):
+        self.migration = import_module("admin.migrations.0007_seed_pertumbuhan_pot")
+        self.apps = MigrationExecutor(connection).loader.project_state([
+            ("administrasi", "0007_seed_pertumbuhan_pot"),
+        ]).apps
+        self.editor = SimpleNamespace(connection=connection)
+
+    def seed(self):
+        self.migration.seed_pertumbuhan(self.apps, self.editor)
+
+    def test_seed_empty_database_is_idempotent_and_chronological(self):
+        self.seed()
+        self.seed()
+        self.assertEqual(Pot.objects.count(), 6)
+        self.assertEqual(PertumbuhanPot.objects.count(), 30)
+        for pot in Pot.objects.all():
+            rows = list(pot.riwayat_pertumbuhan.all())
+            self.assertEqual([(row.tanggal - pot.tanggal_tanam).days for row in rows], [0, 7, 14, 21, 28])
+            self.assertEqual([row.tinggi_cm for row in rows], [12, 20.5, 33, 48.5, 65])
+            self.assertEqual([row.jumlah_batang for row in rows], [3, 4, 5, 7, 9])
+
+    def test_seed_preserves_existing_pots_measurements_and_future_simulation(self):
+        pot = Pot.objects.create(kode_pot="POT-4", jenis_tanaman="Hanjeli lokal", tanggal_tanam=date(2026, 12, 7), fase_pertumbuhan="Vegetatif", keterangan="Data operator")
+        # Dua pengukuran pada hari sama tidak boleh menyebabkan MultipleObjectsReturned.
+        for height in (15, 16):
+            PertumbuhanPot.objects.create(pot=pot, tanggal=pot.tanggal_tanam, tinggi_cm=height, jumlah_batang=2)
+        self.seed()
+        self.seed()
+        pot.refresh_from_db()
+        self.assertEqual((pot.jenis_tanaman, pot.fase_pertumbuhan, pot.keterangan), ("Hanjeli lokal", "Vegetatif", "Data operator"))
+        rows = list(pot.riwayat_pertumbuhan.all())
+        self.assertEqual([row.tinggi_cm for row in rows], [15, 16, 20.5, 33, 48.5, 65])
+        self.assertEqual(rows[-1].tanggal, date(2027, 1, 4))
+        self.migration.reverse_seed(self.apps, self.editor)
+        self.assertEqual(PertumbuhanPot.objects.count(), 31)
+        self.assertEqual(Pot.objects.count(), 6)
+
+
+class DiversePotSeedTests(AdminTestCase):
+    def setUp(self):
+        self.migration = import_module("admin.migrations.0008_seed_variasi_25_pot")
+        self.apps = MigrationExecutor(connection).loader.project_state([
+            ("administrasi", "0008_seed_variasi_25_pot"),
+        ]).apps
+        self.editor = SimpleNamespace(connection=connection)
+
+    def seed(self):
+        self.migration.seed_forward(self.apps, self.editor)
+
+    def test_empty_database_has_25_varied_weekly_series_and_is_idempotent(self):
+        self.seed()
+        self.assertEqual(Pot.objects.count(), 25)
+        self.assertEqual(PertumbuhanPot.objects.count(), 125)
+        final_heights, final_stems = [], []
+        for number in range(1, 26):
+            pot = Pot.objects.get(pk=f"POT-{number}")
+            rows = list(pot.riwayat_pertumbuhan.all())
+            self.assertEqual(len(rows), 5)
+            self.assertEqual([(row.tanggal - pot.tanggal_tanam).days for row in rows], [7, 14, 21, 28, 35])
+            self.assertLessEqual(rows[-1].tanggal, date(2026, 12, 8))
+            self.assertTrue(all(a.tinggi_cm < b.tinggi_cm for a, b in zip(rows, rows[1:])))
+            self.assertEqual([r.jumlah_batang for r in rows], sorted(r.jumlah_batang for r in rows))
+            self.assertEqual(rows[0].jumlah_batang, 1)
+            final_heights.append(rows[-1].tinggi_cm)
+            final_stems.append(rows[-1].jumlah_batang)
+        self.assertEqual(final_stems, list(self.migration.TARGET_STEMS))
+        self.assertEqual(final_stems.count(5), 2)
+        self.assertGreater(len(set(final_heights)), 15)
+        self.assertTrue(all(22.5 <= height <= 74.0 for height in final_heights))
+        before = list(PertumbuhanPot.objects.order_by("id").values())
+        self.seed()
+        self.assertEqual(list(PertumbuhanPot.objects.order_by("id").values()), before)
+        self.migration.seed_reverse(self.apps, self.editor)
+        self.assertEqual(list(PertumbuhanPot.objects.order_by("id").values()), before)
+        payload = self.client.get("/sensor/api/pots/").json()["pots"]
+        self.assertEqual([p["kode_pot"] for p in payload], [f"POT-{i}" for i in range(1, 26)])
+        self.assertTrue(all(p["jumlah_catatan"] == 5 and p["tinggi_terkini_cm"] is not None for p in payload))
+        for number in (1, 16, 25):
+            self.assertEqual(self.client.get(f"/sensor/pot/POT-{number}/").status_code, 200)
+            history = self.client.get(f"/sensor/api/pots/POT-{number}/growth/").json()["riwayat_pertumbuhan"]
+            self.assertEqual([row["hari_ke"] for row in history], [7, 14, 21, 28, 35])
+
+    def test_existing_dates_legacy_names_and_non_target_data(self):
+        device = Device.objects.create(device_id="SEED-DEVICE")
+        for code, planted in (("POT 1", date(2026, 10, 21)), ("POT-4", date(2026, 12, 7)),
+                              ("POT-16", date(2026, 12, 28)), ("POT-26", date(2026, 12, 7))):
+            pot = Pot.objects.create(kode_pot=code, tanggal_tanam=planted, jenis_tanaman="Hanjeli lokal",
+                                     fase_pertumbuhan="Vegetatif", device_terpasang=device, keterangan="Tetap")
+            PertumbuhanPot.objects.create(pot=pot, tanggal="2027-01-01", tinggi_cm=65, jumlah_batang=9)
+        outside = list(PertumbuhanPot.objects.filter(pot_id="POT-26").values())
+        self.seed()
+        self.assertFalse(Pot.objects.filter(pk="POT 1").exists())
+        self.assertEqual(Pot.objects.get(pk="POT-1").tanggal_tanam, date(2026, 10, 21))
+        for number in (4, 16):
+            self.assertLessEqual(Pot.objects.get(pk=f"POT-{number}").tanggal_tanam, date(2026, 11, 3))
+        for number in (1, 4, 16):
+            pot = Pot.objects.get(pk=f"POT-{number}")
+            self.assertEqual((pot.jenis_tanaman, pot.fase_pertumbuhan, pot.device_terpasang_id, pot.keterangan),
+                             ("Hanjeli lokal", "Vegetatif", device.pk, "Tetap"))
+            self.assertEqual(pot.riwayat_pertumbuhan.count(), 5)
+            self.assertFalse(pot.riwayat_pertumbuhan.filter(jumlah_batang=9).exists())
+        self.assertEqual(list(PertumbuhanPot.objects.filter(pot_id="POT-26").values()), outside)
+        connection.check_constraints()
+
+    def test_existing_canonical_code_does_not_overwrite_other_legacy_pot(self):
+        for code in ("POT 1", "POT-1"):
+            Pot.objects.create(kode_pot=code, tanggal_tanam="2026-10-21", jenis_tanaman="Hanjeli", fase_pertumbuhan="Bibit")
+        legacy = PertumbuhanPot.objects.create(pot_id="POT 1", tanggal="2026-11-01", tinggi_cm=12, jumlah_batang=1)
+        self.seed()
+        self.assertTrue(PertumbuhanPot.objects.filter(pk=legacy.pk, pot_id="POT 1").exists())
+        self.assertEqual(Pot.objects.get(pk="POT-1").riwayat_pertumbuhan.count(), 5)
 
 
 class WorkerHistoryIntegrationTests(TransactionTestCase):
