@@ -18,10 +18,13 @@ from django.views.decorators.http import require_http_methods
 from .models import DataSoil, DataWeather, Device, Pot, PertumbuhanPot
 from .forms import DeviceForm, PotForm, PertumbuhanPotForm
 
+from digitaltwin import config as twin_config
+from hanjeli import thresholds
 from mqtt_receiver.models import Telemetry
 
-ADC_KERING = 2500
-ADC_BASAH = 1200
+ADC_KERING = thresholds.SOIL_ADC_DRY
+ADC_BASAH = thresholds.SOIL_ADC_WET
+
 HISTORY_PAGE_SIZE = 10
 HISTORY_STATUS_CHOICES = (
     ("all", "Semua"), ("kering", "Kering"),
@@ -558,49 +561,11 @@ def pot_delete(request, kode_pot):
 # ==========================================
 
 def dashboard_main(request):
-    """Render dashboard utama dengan data telemetry MQTT."""
-
-    # Mengambil data telemetry paling baru
-    telemetry = Telemetry.objects.order_by(
-        "-received_at"
-    ).first()
-
-    # Mengambil 10 data terbaru untuk histori
-    latest_history = list(
-        Telemetry.objects.order_by("-received_at")[:10]
-    )
-
-    # Data untuk tabel histori
-    history = latest_history
-
-    # Data untuk grafik (lama ke baru)
-    chart_history = [
-        {
-            "time": timezone.localtime(item.received_at).strftime("%H:%M:%S"),
-            "temperature": item.temperature,
-            "air_humidity": item.air_humidity,
-            "soil_adc": item.soil_adc,
-        }
-        for item in reversed(latest_history)
-    ]
-
-    context = {
-        "telemetry": telemetry,
-        "history": history,
-        "chart_history": chart_history,
-    }
-
-    # Debug untuk mengecek data sebelum dikirim ke template
-    print("=" * 50)
-    print("JUMLAH CHART:", len(chart_history))
-    print("ISI CHART:", chart_history)
-    print("=" * 50)
-
-    return render(
-        request,
-        "dashboard/index.html",
-        context,
-    )
+    """Dashboard sekaligus Digital Twin; data diisi lewat API digitaltwin."""
+    return render(request, "dashboard/index.html", {
+        "telemetry": Telemetry.objects.order_by("-received_at", "-pk").first(),
+        "poll_interval_ms": twin_config.POLL_INTERVAL_MS,
+    })
 
 
 # ==========================================

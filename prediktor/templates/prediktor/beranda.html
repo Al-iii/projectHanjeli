@@ -1,10 +1,15 @@
-<!DOCTYPE html>
+{% load static %}<!DOCTYPE html>
 <html lang="id">
 <head>
     <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <script src="{% static 'shell/shell.js' %}"></script>
+    <link rel="stylesheet" href="{% static 'shell/shell.css' %}">
     <title>Deteksi Tanaman Hanjeli</title>
 </head>
 <body>
+    {% include "shell/nav.html" %}
+    <main class="hj-main">
     <h1>Deteksi Tanaman Hanjeli</h1>
 
     <form method="post" enctype="multipart/form-data">
@@ -21,5 +26,6 @@
         <h2>Gambar berhasil diunggah</h2>
         <img src="{{ gambar_url }}" alt="Gambar yang diunggah" width="400">
     {% endif %}
+    </main>
 </body>
 </html>
