@@ -1,0 +1,23 @@
+{% comment %}Navbar + sidebar bersama untuk semua halaman. Aset: shell/shell.css dan shell/shell.js.{% endcomment %}
+{% with m=request.resolver_match %}
+<nav class="top-navbar">
+    <div class="hj-left">
+        <button class="sidebar-toggle" id="sidebarToggle" type="button" aria-label="Tampilkan atau sembunyikan menu" aria-controls="sidebar">☰</button>
+        <div class="hj-brand">
+            <div class="brand-icon">🌱</div>
+            <div class="brand-text"><strong>HANJELI</strong><span>Smart Agriculture System</span></div>
+        </div>
+    </div>
+    <div class="admin-info"><div class="admin-icon">A</div><span class="admin-text">Administrator</span></div>
+</nav>
+<aside class="sidebar" id="sidebar">
+    <p class="sidebar-title">Menu Utama</p>
+    <ul class="sidebar-menu">
+        <li><a href="{% url 'dashboard_main' %}" {% if m.url_name == 'dashboard_main' %}class="current" aria-current="page"{% endif %}><span class="menu-icon">▦</span>Dashboard</a></li>
+        <li><a href="{% url 'administrasi:kelola_sensor' %}" {% if m.url_name == 'kelola_sensor' or m.url_name|slice:":7" == 'device_' %}class="current" aria-current="page"{% endif %}><span class="menu-icon">◉</span>Kelola Sensor</a></li>
+        <li><a href="{% url 'administrasi:pot_list' %}" {% if m.url_name|slice:":4" == 'pot_' %}class="current" aria-current="page"{% endif %}><span class="menu-icon">▣</span>Kelola Pot</a></li>
+        <li><div class="menu-item disabled"><span class="menu-icon">⌁</span><span>Prediksi Pertumbuhan <small>Segera hadir</small></span></div></li>
+        <li><div class="menu-item disabled"><span class="menu-icon">💧</span><span>Smart Irrigation <small>Segera hadir</small></span></div></li>
+    </ul>
+</aside>
+{% endwith %}

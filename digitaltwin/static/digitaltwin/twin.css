@@ -1,30 +1,4 @@
-* { margin:0; padding:0; box-sizing:border-box; font-family: Arial, sans-serif; }
-body { background:#f4f7f5; color:#26352c; }
-.no-transition *, .no-transition *::before, .no-transition *::after { transition:none !important; }
-
-/* Shell: sama dengan dashboard utama */
-.top-navbar { position:fixed; top:0; left:0; width:100%; height:70px; background:#fff; border-bottom:1px solid #e5ebe6; display:flex; align-items:center; justify-content:space-between; padding:0 25px; z-index:1100; box-shadow:0 2px 8px #00000005; }
-.navbar-left { display:flex; align-items:center; gap:18px; }
-.sidebar-toggle { width:40px; height:40px; border:none; border-radius:8px; background:#edf4ef; color:#245b3c; font-size:22px; cursor:pointer; }
-.sidebar-toggle:hover { background:#dcebe1; }
-.navbar-brand { display:flex; align-items:center; gap:10px; }
-.brand-icon { width:38px; height:38px; background:#e5eee8; border-radius:9px; display:flex; align-items:center; justify-content:center; font-size:21px; }
-.brand-text h2 { color:#245b3c; font-size:19px; letter-spacing:1px; }
-.brand-text span { font-size:11px; color:#849188; }
-.admin-info { display:flex; align-items:center; gap:10px; padding:8px 12px; border-radius:10px; background:#f5f8f5; }
-.admin-icon { width:34px; height:34px; background:#dcebe1; color:#245b3c; border-radius:50%; display:flex; align-items:center; justify-content:center; font-size:14px; font-weight:bold; }
-.admin-text { font-size:13px; color:#365640; font-weight:bold; }
-.sidebar { position:fixed; top:70px; left:0; width:230px; height:calc(100vh - 70px); background:#183c2b; color:#fff; padding:25px 20px; transition:transform .3s ease; z-index:1000; overflow-y:auto; }
-html.sb-hidden .sidebar { transform:translateX(-100%); }
-.sidebar-title { font-size:12px; color:#a9c2b1; margin:8px 10px 18px; letter-spacing:1px; text-transform:uppercase; }
-.sidebar-menu { list-style:none; }
-.sidebar-menu li { margin-bottom:10px; }
-.sidebar-menu a, .sidebar-menu .menu-item { display:flex; align-items:center; gap:12px; padding:13px 12px; color:#e3eee6; text-decoration:none; border-radius:8px; font-size:14px; transition:background .2s; }
-.sidebar-menu a:hover, .sidebar-menu .menu-item:hover { background:#28543d; }
-.sidebar-menu a.current { background:#2d6547; color:#fff; }
-.menu-icon { width:22px; text-align:center; font-size:17px; }
-.main { margin-left:230px; padding:100px 35px 35px; transition:margin-left .3s ease; }
-html.sb-hidden .main { margin-left:0; }
+:where(*) { margin:0; padding:0; box-sizing:border-box; font-family: Arial, sans-serif; }
 
 /* Digital Twin */
 .dt-header h1 { font-size:27px; color:#193f2e; margin-bottom:6px; }
@@ -78,12 +52,8 @@ html.sb-hidden .main { margin-left:0; }
 
 @media (max-width:1100px) { .grid-4 { grid-template-columns:repeat(2,1fr); } }
 @media (max-width:768px) {
-  .main { margin-left:0; padding:90px 16px 24px; }
-  .sidebar { transform:translateX(-100%); }
-  html:not(.sb-hidden) .sidebar { transform:translateX(0); }
   .grid-4, .grid-3 { grid-template-columns:1fr; }
   .twin-stage { height:340px; }
-  .admin-text, .brand-text span { display:none; }
 }
 
 /* Tahap 2: 2D + timelapse */
@@ -119,19 +89,15 @@ html.sb-hidden .main { margin-left:0; }
 .pot-select { font-size:12px; color:#4b6b57; display:flex; align-items:center; gap:8px; margin-bottom:16px; }
 .pot-select select { padding:7px 10px; border-radius:8px; border:1px solid #cfdcd3; font-size:13px; }
 .grid-auto { grid-template-columns:repeat(auto-fit, minmax(160px, 1fr)); }
-.grid-2 { grid-template-columns:repeat(2, 1fr); }
 .card .value { word-break:break-word; }
 .tag { white-space:nowrap; }
 .tag.none { background:#eceff0; color:#5b6670; }
 .src-table td:nth-child(2) { white-space:nowrap; }
-.chart-wrap { position:relative; height:220px; }
-.chart-wrap.short { height:150px; }
 .src-table { width:100%; border-collapse:collapse; font-size:12px; margin-top:6px; }
 .src-table th { text-align:left; color:#78857c; font-weight:normal; padding:6px 8px; border-bottom:1px solid #e5ebe6; }
 .src-table td { padding:9px 8px; border-bottom:1px solid #f0f4f1; vertical-align:top; }
 .muted { color:#78857c; }
 .section-description a { color:#245b3c; font-weight:bold; }
-@media (max-width:1100px) { .grid-2 { grid-template-columns:1fr; } }
 
 /* Penyiraman */
 .badge.info { background:#dcefff; color:#0b5cad; }
@@ -139,3 +105,8 @@ html.sb-hidden .main { margin-left:0; }
 .irr-overlay { position:absolute; top:10px; left:10px; z-index:2; background:rgba(255,255,255,.92); color:#365640; font-size:12px; font-weight:bold; padding:6px 12px; border-radius:999px; box-shadow:0 1px 4px #0002; max-width:70%; }
 .irr-overlay.on { background:#dcefff; color:#0b5cad; }
 .irr-overlay.preview { background:#fff3cd; color:#8a6500; }
+
+/* Sensor tanah per titik & bar data aktual pada twin */
+.soil-sensors { margin-top:20px; }
+.twin-actual { display:flex; flex-wrap:wrap; gap:6px 16px; align-items:center; padding:10px 18px; border-bottom:1px solid #e5ebe6; font-size:12px; color:#4b6b57; }
+.twin-actual b { color:#193f2e; font-size:14px; }

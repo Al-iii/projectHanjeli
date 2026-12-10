@@ -13,6 +13,8 @@ sehat atau sakit.
 
 from django.conf import settings
 
+from hanjeli import thresholds
+
 
 def _get(name, default):
     return getattr(settings, f"DIGITAL_TWIN_{name}", default)
@@ -21,16 +23,16 @@ def _get(name, default):
 # Format: {"normal": (min, max), "warn": (min, max)}
 # Di dalam normal -> hijau, di dalam warn (di luar normal) -> kuning,
 # di luar warn -> merah.
-TEMP_RANGES = _get("TEMP_RANGES", {"normal": (22.0, 32.0), "warn": (18.0, 36.0)})
-RH_RANGES = _get("RH_RANGES", {"normal": (60.0, 90.0), "warn": (45.0, 95.0)})
+# Nilai bawaan suhu/RH/ADC ada di hanjeli/thresholds.py.
+TEMP_RANGES = _get("TEMP_RANGES", thresholds.TEMPERATURE)
+RH_RANGES = _get("RH_RANGES", thresholds.AIR_HUMIDITY)
 # Kelembapan tanah dalam persen hasil konversi ADC.
 SOIL_PCT_RANGES = _get("SOIL_PCT_RANGES", {"normal": (40.0, 80.0), "warn": (25.0, 90.0)})
 
 # Kalibrasi sensor tanah (ADC lebih tinggi = lebih kering).
-# Default mengikuti ADC_KERING / ADC_BASAH di admin/views.py.
-# Isi dengan hasil kalibrasi sensor Anda (ADC di udara kering / di air).
-SOIL_ADC_DRY = _get("SOIL_ADC_DRY", 2500)
-SOIL_ADC_WET = _get("SOIL_ADC_WET", 1200)
+# Isi hasil kalibrasi sensor di hanjeli/thresholds.py.
+SOIL_ADC_DRY = _get("SOIL_ADC_DRY", thresholds.SOIL_ADC_DRY)
+SOIL_ADC_WET = _get("SOIL_ADC_WET", thresholds.SOIL_ADC_WET)
 
 # Data lebih tua dari ini dianggap tidak lagi real-time.
 STALE_AFTER_SECONDS = _get("STALE_AFTER_SECONDS", 120)

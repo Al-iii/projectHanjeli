@@ -1,5 +1,5 @@
 from django.http import JsonResponse
-from django.shortcuts import render
+from django.shortcuts import redirect
 from django.views.decorators.cache import never_cache
 
 from mqtt_receiver.models import Telemetry
@@ -8,9 +8,8 @@ from . import config, services
 
 
 def index(request):
-    return render(request, "digitaltwin/index.html", {
-        "poll_interval_ms": config.POLL_INTERVAL_MS,
-    })
+    """Digital Twin sudah menyatu dengan Dashboard; alamat lama diarahkan ke sana."""
+    return redirect("dashboard_main")
 
 
 @never_cache

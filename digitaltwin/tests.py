@@ -47,7 +47,7 @@ class SensorApiTests(TestCase):
         self.assertTrue(s["out_of_calibration"])
 
     def test_page_renders(self):
-        self.assertEqual(self.client.get(reverse("digitaltwin:index")).status_code, 200)
+        self.assertRedirects(self.client.get(reverse("digitaltwin:index")), "/")
 
 
 class GrowthTests(TestCase):
@@ -179,3 +179,41 @@ class IrrigationTests(TestCase):
             self.assertFalse(self._get(pump=False, valve=True)["active"])
         finally:
             config.IRRIGATION_ACTIVE_WHEN = old
+
+
+class SoilSensorTests(TestCase):
+    def _create(self, nodes, **kw):
+        return Telemetry.objects.create(device_id="X", temperature=28, air_humidity=70,
+                                        raw_payload={"soil": {"nodes": nodes}}, **kw)
+
+    def _sensor(self):
+        return self.client.get(reverse("digitaltwin:sensor_json")).json()
+
+    def test_mapping_follows_address_not_order(self):
+        self._create([{"address": 19, "adc": 360, "online": True},
+                      {"address": 17, "adc": 420, "online": True},
+                      {"address": 18, "adc": 300, "online": True}], soil_adc=360)
+        d = self._sensor()
+        self.assertEqual([s["adc"] for s in d["soil_sensors"]], [420, 300, 360])
+        self.assertEqual(d["soil_average"]["adc"], 360.0)
+        point = self.client.get(reverse("digitaltwin:history_json")).json()["points"][0]
+        self.assertEqual((point["soil_1"], point["soil_2"], point["soil_3"], point["soil_avg"]),
+                         (420, 300, 360, 360.0))
+
+    def test_no_average_when_a_sensor_is_missing_or_offline(self):
+        self._create([{"address": 17, "adc": 420, "online": True},
+                      {"address": 18, "adc": 0, "online": False}], soil_adc=420)
+        d = self._sensor()
+        self.assertEqual([s["adc"] for s in d["soil_sensors"]], [420, None, None])
+        self.assertIsNone(d["soil_average"]["adc"])
+        self.assertEqual(d["soil_average"]["valid_count"], 1)
+        self.assertIsNone(d["parameters"]["soil_moisture"]["value"])
+
+    def test_dashboard_and_thresholds(self):
+        self._create([{"address": a, "adc": 2600, "online": True} for a in (17, 18, 19)], soil_adc=2600)
+        self.assertEqual(self._sensor()["soil_average"]["level"], "bad")
+        page = self.client.get("/")
+        self.assertContains(page, "Sensor Tanah ")
+        self.assertContains(page, 'id="stage3d"')
+        self.assertContains(page, 'id="card-soil_3"')
+        self.assertContains(page, 'data-key="soil_all"')
