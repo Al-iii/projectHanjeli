@@ -28,8 +28,10 @@
       return;
     }
 
-    $("growth-desc").textContent = "Data aktual dari database pot " + c.kode_pot +
-      ". Tinggi adalah estimasi menurut umur, bukan hasil pengukuran.";
+    const ukur = c.pengukuran_terakhir;
+    $("growth-desc").textContent = "Data aktual dari database pot " + c.kode_pot + ". " + (ukur
+      ? "Tinggi dari pengamatan terakhir; estimasi menurut umur ditampilkan sebagai pembanding."
+      : "Pot ini belum diukur, jadi tinggi adalah estimasi menurut umur.");
     $("g-date").textContent = c.tanggal_tanam_label;
     $("g-date-sub").textContent = "Pot " + c.kode_pot + (c.jenis_tanaman ? " · " + c.jenis_tanaman : "");
 
@@ -41,13 +43,26 @@
     } else {
       $("g-hst").textContent = c.hst;
       $("g-hst-sub").textContent = "minggu ke-" + Math.floor(c.hst / 7) + " sejak tanam";
-      $("g-height").textContent = c.tinggi_estimasi_cm === null ? "--" : Math.round(c.tinggi_estimasi_cm);
-      $("g-height-sub").textContent = "Aktual (pengukuran): " + sum.tinggi_aktual_status.toLowerCase();
+      const est = c.tinggi_estimasi_cm === null ? null : Math.round(c.tinggi_estimasi_cm);
+      if (ukur) {
+        $("g-height").textContent = ukur.tinggi_cm;
+        $("g-height-sub").textContent = "Diukur " + ukur.tanggal_label +
+          (ukur.umur_hari > 0 ? " (" + ukur.umur_hari + " hari lalu)" : " (hari ini)") +
+          " · " + ukur.jumlah_batang + " batang" + (est === null ? "" : " · estimasi umur " + est + " cm");
+      } else {
+        $("g-height").textContent = est === null ? "--" : est;
+        $("g-height-sub").textContent = "Estimasi menurut umur; pot ini belum diukur";
+      }
       const diff = c.fase_estimasi && c.fase_estimasi !== c.fase_tercatat;
       $("g-phase-sub").textContent = "Estimasi menurut umur: " + c.fase_estimasi + (diff ? " (berbeda dari fase tercatat)" : "");
     }
     $("g-phase").textContent = c.fase_tercatat || "--";
 
+    const tag = $("g-height-tag");
+    if (tag) {
+      tag.className = "tag " + (ukur ? "act" : "est");
+      tag.textContent = ukur ? "Aktual" : "Estimasi";
+    }
   }
 
   function fillSelector() {
@@ -70,7 +85,12 @@
     render(DT.current);
     document.addEventListener("dt:current", (e) => render(e.detail));
     $("src-pred").textContent = DT.payload.prediction.available ? "Tersedia" : DT.payload.prediction.reason;
-    $("src-measure").textContent = DT.payload.summary.tinggi_aktual_status;
+    const terukur = DT.payload.summary.pot_terukur || 0;
+    $("src-measure").textContent = terukur
+      ? "Tabel pengamatan pertumbuhan (Kelola Pot): " + terukur + " dari " + DT.payload.summary.pot_count + " pot sudah diukur"
+      : "Belum ada data pengukuran tinggi";
+    const srcTag = $("src-measure-tag");
+    if (srcTag && terukur) { srcTag.className = "tag act"; srcTag.textContent = "Aktual"; }
   }
 
   document.addEventListener("dt:growth-ready", init);

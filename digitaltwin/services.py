@@ -240,7 +240,31 @@ def list_pots():
     return list(Pot.objects.select_related("device_terpasang").order_by("kode_pot"))
 
 
-def _pot_entry(pot, today):
+def latest_measurements(pots):
+    """{kode_pot: PertumbuhanPot terbaru} dari data pengamatan aktual."""
+    from admin.models import PertumbuhanPot
+
+    latest = {}
+    rows = PertumbuhanPot.objects.filter(pot__in=pots).order_by("tanggal", "id")
+    for row in rows:
+        latest[row.pot_id] = row          # urut naik: yang terakhir adalah terbaru
+    return latest
+
+
+def _measurement_entry(row, pot, today):
+    if row is None:
+        return None
+    return {
+        "tanggal": row.tanggal.isoformat(),
+        "tanggal_label": row.tanggal.strftime("%d/%m/%Y"),
+        "tinggi_cm": row.tinggi_cm,
+        "jumlah_batang": row.jumlah_batang,
+        "hari_ke": (row.tanggal - pot.tanggal_tanam).days,   # HST saat diukur
+        "umur_hari": (today - row.tanggal).days,             # berapa hari lalu diukur
+    }
+
+
+def _pot_entry(pot, today, measurement=None):
     hst = (today - pot.tanggal_tanam).days
     known = hst >= 0
     return {
@@ -252,6 +276,7 @@ def _pot_entry(pot, today):
         "fase_tercatat": pot.fase_pertumbuhan,          # aktual (diisi manual di Kelola Pot)
         "fase_estimasi": phase_at(hst) if known else None,          # estimasi (aturan HST)
         "tinggi_estimasi_cm": height_at(hst) if known else None,    # estimasi (bukan pengukuran)
+        "pengukuran_terakhir": _measurement_entry(measurement, pot, today),  # aktual (pengamatan)
         "device_id": pot.device_terpasang_id,
         "keterangan": pot.keterangan,
     }
@@ -267,8 +292,10 @@ def build_growth_payload(pots=None, selected=None, today=None):
     """
     today = today or timezone.localdate()
     pots = list(pots or [])
-    entries = [_pot_entry(p, today) for p in pots]
+    latest = latest_measurements(pots) if pots else {}
+    entries = [_pot_entry(p, today, latest.get(p.pk)) for p in pots]
     chosen = next((e for e in entries if e["kode_pot"] == selected), entries[0] if entries else None)
+    measured = chosen["pengukuran_terakhir"] if chosen else None
     phases = [
         {"name": n, "start_day": s, "description": d}
         for n, s, d in config.GROWTH_PHASES
@@ -289,9 +316,13 @@ def build_growth_payload(pots=None, selected=None, today=None):
         "summary": {
             "pot_count": len(entries),
             "layout_total": sum(config.POT_LAYOUT),
-            # Belum ada model/tabel pengukuran tinggi yang terhubung ke Pot.
-            "tinggi_aktual_cm": None,
-            "tinggi_aktual_status": "Belum ada data pengukuran tinggi",
+            # Pengukuran terakhir pot terpilih (PertumbuhanPot); None bila belum diukur.
+            "tinggi_aktual_cm": measured["tinggi_cm"] if measured else None,
+            "tinggi_aktual_status": (
+                f"Pengukuran terakhir {measured['tanggal_label']}" if measured
+                else "Belum ada data pengukuran tinggi"
+            ),
+            "pot_terukur": sum(1 for e in entries if e["pengukuran_terakhir"]),
         },
         "prediction": {
             "available": False,

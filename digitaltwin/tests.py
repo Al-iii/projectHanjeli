@@ -123,6 +123,21 @@ class IntegrationTests(TestCase):
         self.assertIn("tinggi_estimasi_cm", c)
         self.assertNotIn("tinggi_cm", c)
 
+    def test_actual_height_from_latest_measurement(self):
+        from datetime import date
+        from admin.models import PertumbuhanPot
+        self._pots()
+        PertumbuhanPot.objects.create(pot_id="P1", tanggal=date(2026, 1, 20), tinggi_cm=10.5, jumlah_batang=2)
+        PertumbuhanPot.objects.create(pot_id="P1", tanggal=date(2026, 1, 27), tinggi_cm=14.0, jumlah_batang=3)
+        d = services.build_growth_payload(services.list_pots(), today=date(2026, 2, 1))
+        ukur = d["current"]["pengukuran_terakhir"]
+        self.assertEqual((ukur["tanggal"], ukur["tinggi_cm"], ukur["jumlah_batang"]), ("2026-01-27", 14.0, 3))
+        self.assertEqual(ukur["hari_ke"], 26)
+        self.assertEqual(ukur["umur_hari"], 5)
+        self.assertEqual(d["summary"]["tinggi_aktual_cm"], 14.0)
+        p2 = next(p for p in d["pots"] if p["kode_pot"] == "P2")
+        self.assertIsNone(p2["pengukuran_terakhir"])               # tidak dikarang
+
     def test_select_pot(self):
         self._pots()
         d = self.client.get(reverse("digitaltwin:growth_json"), {"pot": "P2"}).json()

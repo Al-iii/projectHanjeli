@@ -45,7 +45,7 @@
             <div class="card"><div class="label">Tanggal Tanam <span class="tag act">Aktual</span></div><div class="value" id="g-date">--</div><div class="sub" id="g-date-sub">Memuat…</div></div>
             <div class="card"><div class="label">Umur Tanaman <span class="tag act">Aktual</span></div><div class="value"><span id="g-hst">--</span> <span class="unit">HST</span></div><div class="sub" id="g-hst-sub">Memuat…</div></div>
             <div class="card"><div class="label">Fase Pertumbuhan <span class="tag act">Tercatat</span></div><div class="value" id="g-phase">--</div><div class="sub" id="g-phase-sub">Memuat…</div></div>
-            <div class="card"><div class="label">Tinggi Tanaman <span class="tag est">Estimasi</span></div><div class="value"><span id="g-height">--</span> <span class="unit">cm</span></div><div class="sub" id="g-height-sub">Memuat…</div></div>
+            <div class="card"><div class="label">Tinggi Tanaman <span class="tag est" id="g-height-tag">Estimasi</span></div><div class="value"><span id="g-height">--</span> <span class="unit">cm</span></div><div class="sub" id="g-height-sub">Memuat…</div></div>
             <div class="card"><div class="label">Jumlah Pot <span class="tag act">Aktual</span></div><div class="value" id="g-pots">--</div><div class="sub" id="g-pots-sub">Memuat…</div></div>
         </div>
 
@@ -184,7 +184,7 @@
                         <tr><td>Tanggal tanam, HST, fase tercatat, jumlah pot</td><td><span class="tag act">Aktual</span></td><td>Database pot (Kelola Pot)</td></tr>
                         <tr><td>Tinggi tanaman</td><td><span class="tag est">Estimasi</span></td><td>Tabel tinggi per minggu menurut HST (aturan, bukan pengukuran)</td></tr>
                         <tr><td>Fase menurut umur, bentuk visual 2D/3D</td><td><span class="tag est">Estimasi</span></td><td>Aturan umur (HST); ilustrasi, bukan citra tanaman</td></tr>
-                        <tr><td>Tinggi hasil pengukuran</td><td><span class="tag none">Belum ada</span></td><td id="src-measure">Belum ada data pengukuran tinggi</td></tr>
+                        <tr><td>Tinggi hasil pengukuran</td><td><span class="tag none" id="src-measure-tag">Belum ada</span></td><td id="src-measure">Belum ada data pengukuran tinggi</td></tr>
                         <tr><td>Prediksi pertumbuhan (ML)</td><td><span class="tag none">Belum tersedia</span></td><td id="src-pred">Memuat…</td></tr>
                     </tbody>
                 </table>
@@ -195,7 +195,7 @@
 
     <script src="{% static 'digitaltwin/tabs.js' %}"></script>
     <script src="{% static 'digitaltwin/growth.js' %}"></script>
-    <script src="{% static 'digitaltwin/summary.js' %}"></script>
+    <script src="{% static 'digitaltwin/summary.js' %}?v=20261210"></script>
     <script src="{% static 'digitaltwin/vendor/chart.umd.js' %}"></script>
     <script src="{% static 'monitoring/charts.js' %}"></script>
     <script src="{% static 'digitaltwin/twin2d.js' %}"></script>
@@ -206,6 +206,6 @@
     } }
     </script>
     <script type="module" src="{% static 'digitaltwin/twin3d.js' %}"></script>
-    <script src="{% static 'digitaltwin/monitor.js' %}"></script>
+    <script src="{% static 'digitaltwin/monitor.js' %}?v=20261210"></script>
 </body>
 </html>
