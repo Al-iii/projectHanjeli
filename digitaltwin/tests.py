@@ -47,10 +47,15 @@ class SensorApiTests(TestCase):
         self.assertTrue(s["out_of_calibration"])
 
     def test_page_renders(self):
-        self.assertEqual(self.client.get(reverse("digitaltwin:index")).status_code, 200)
+        self.assertRedirects(self.client.get(reverse("digitaltwin:index")), "/")
 
 
 class GrowthTests(TestCase):
+    def setUp(self):
+        # Migrasi mengisi pot contoh; tes ini butuh daftar pot kosong.
+        from admin.models import Pot
+        Pot.objects.all().delete()
+
     def test_height_interpolation_and_clamp(self):
         self.assertEqual(services.height_at(0), 0)
         self.assertEqual(services.height_at(7), 3)
@@ -91,6 +96,11 @@ class GrowthTests(TestCase):
 
 
 class IntegrationTests(TestCase):
+    def setUp(self):
+        # Migrasi mengisi pot contoh; tes ini butuh daftar pot kosong.
+        from admin.models import Pot
+        Pot.objects.all().delete()
+
     def _pots(self):
         from datetime import date
         from admin.models import Pot
@@ -133,3 +143,87 @@ class IntegrationTests(TestCase):
         self.assertEqual(d["count"], 3)
         self.assertEqual([p["temperature"] for p in d["points"]], [22, 23, 24])   # lama -> baru
         self.assertEqual(self.client.get(reverse("digitaltwin:history_json"), {"n": "abc"}).status_code, 200)
+
+
+class IrrigationTests(TestCase):
+    def _get(self, **kw):
+        Telemetry.objects.create(device_id="X", temperature=28, air_humidity=70, soil_adc=1850, **kw)
+        return self.client.get(reverse("digitaltwin:sensor_json")).json()["irrigation"]
+
+    def test_pump_on(self):
+        ir = self._get(pump=True, valve=False)
+        self.assertEqual(ir["state"], "on")
+        self.assertTrue(ir["active"])
+        self.assertIn("Pompa menyala", ir["label"])
+
+    def test_valve_only_counts_like_main_dashboard(self):
+        ir = self._get(pump=False, valve=True, state="injection")
+        self.assertTrue(ir["active"])
+        self.assertIn("Katup terbuka", ir["label"])
+
+    def test_both_off(self):
+        ir = self._get(pump=False, valve=False, flow_lpm=0.0)
+        self.assertEqual(ir["state"], "off")
+        self.assertFalse(ir["active"])
+
+    def test_unknown_when_signals_missing(self):
+        self.assertEqual(self._get()["state"], "unknown")
+
+    def test_stale_data_never_shows_water(self):
+        t = Telemetry.objects.create(device_id="X", temperature=28, air_humidity=70, soil_adc=1850,
+                                     pump=True, valve=True)
+        Telemetry.objects.filter(pk=t.pk).update(received_at=timezone.now() - timedelta(hours=1))
+        ir = self.client.get(reverse("digitaltwin:sensor_json")).json()["irrigation"]
+        self.assertEqual(ir["state"], "unknown")
+        self.assertFalse(ir["active"])
+
+    def test_no_telemetry(self):
+        ir = self.client.get(reverse("digitaltwin:sensor_json")).json()["irrigation"]
+        self.assertFalse(ir["active"])
+
+    def test_pump_only_setting(self):
+        from . import config
+        old = config.IRRIGATION_ACTIVE_WHEN
+        config.IRRIGATION_ACTIVE_WHEN = ("pump",)
+        try:
+            self.assertFalse(self._get(pump=False, valve=True)["active"])
+        finally:
+            config.IRRIGATION_ACTIVE_WHEN = old
+
+
+class SoilSensorTests(TestCase):
+    def _create(self, nodes, **kw):
+        return Telemetry.objects.create(device_id="X", temperature=28, air_humidity=70,
+                                        raw_payload={"soil": {"nodes": nodes}}, **kw)
+
+    def _sensor(self):
+        return self.client.get(reverse("digitaltwin:sensor_json")).json()
+
+    def test_mapping_follows_address_not_order(self):
+        self._create([{"address": 19, "adc": 360, "online": True},
+                      {"address": 17, "adc": 420, "online": True},
+                      {"address": 18, "adc": 300, "online": True}], soil_adc=360)
+        d = self._sensor()
+        self.assertEqual([s["adc"] for s in d["soil_sensors"]], [420, 300, 360])
+        self.assertEqual(d["soil_average"]["adc"], 360.0)
+        point = self.client.get(reverse("digitaltwin:history_json")).json()["points"][0]
+        self.assertEqual((point["soil_1"], point["soil_2"], point["soil_3"], point["soil_avg"]),
+                         (420, 300, 360, 360.0))
+
+    def test_no_average_when_a_sensor_is_missing_or_offline(self):
+        self._create([{"address": 17, "adc": 420, "online": True},
+                      {"address": 18, "adc": 0, "online": False}], soil_adc=420)
+        d = self._sensor()
+        self.assertEqual([s["adc"] for s in d["soil_sensors"]], [420, None, None])
+        self.assertIsNone(d["soil_average"]["adc"])
+        self.assertEqual(d["soil_average"]["valid_count"], 1)
+        self.assertIsNone(d["parameters"]["soil_moisture"]["value"])
+
+    def test_dashboard_and_thresholds(self):
+        self._create([{"address": a, "adc": 2600, "online": True} for a in (17, 18, 19)], soil_adc=2600)
+        self.assertEqual(self._sensor()["soil_average"]["level"], "bad")
+        page = self.client.get("/")
+        self.assertContains(page, "Sensor Tanah ")
+        self.assertContains(page, 'id="stage3d"')
+        self.assertContains(page, 'id="card-soil_3"')
+        self.assertContains(page, 'data-key="soil_all"')

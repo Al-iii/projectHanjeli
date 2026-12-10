@@ -33,7 +33,12 @@ const PRESETS = {
 let started = false, running = false, renderer, scene, camera, controls, raf = 0, needsUpdate = true;
 let pots = [], culms = [];
 let stemMesh, leafMesh, beadMesh, stalkMesh, rootMesh;
-let potMat, mediaSideMat, pendingDay = null;
+let potMat, mediaSideMat, mediaTopMat, pendingDay = null;
+// simulasi air
+let waterCurves = { main: [], branch: [] }, emitters = [], beads = [], drops = [];
+let beadMeshW, dropMesh, sheenMesh, sheenMat, wet = 0, waterT = 0, previewOn = false, irrState = null;
+const clock = new THREE.Clock();
+const DROPS_PER_EMITTER = 12, GRAV = 6;
 const dummy = new THREE.Object3D(), tmpV = new THREE.Vector3(), up = new THREE.Vector3(0, 1, 0);
 
 // ---------- tekstur prosedural ----------
@@ -155,6 +160,7 @@ function buildScene() {
   mediaGeo.translate(0, (MEDIA_TOP + MEDIA_BOTTOM) / 2, 0);
   mediaSideMat = new THREE.MeshStandardMaterial({ map: mediaSideTexture(), roughness: 1 });
   const mediaTop = new THREE.MeshStandardMaterial({ map: mediaTopTexture(), roughness: 1 });
+  mediaTopMat = mediaTop;
   const mediaMesh = new THREE.InstancedMesh(mediaGeo, [mediaSideMat, mediaTop, mediaSideMat], pots.length);
   pots.forEach((p, i) => {
     dummy.position.set(p.x, 0, p.z); dummy.rotation.set(0, 0, 0); dummy.scale.set(1, 1, 1); dummy.updateMatrix();
@@ -163,6 +169,7 @@ function buildScene() {
   [potMesh, mediaMesh].forEach((m) => { m.castShadow = true; m.receiveShadow = true; scene.add(m); });
 
   buildIrrigation();
+  buildWater();
 
   // tiang ukur 200 cm (pita tiap 50 cm)
   const xMin = -(pots.length ? 1 : 0) * ((DT.layout.pot_columns.length - 1) / 2) * COL_GAP - 4.5;
@@ -180,9 +187,11 @@ function buildIrrigation() {
   const black = new THREE.MeshStandardMaterial({ color: 0x111214, roughness: 0.5 });
   const red = new THREE.MeshStandardMaterial({ color: 0xd62b1f, roughness: 0.5 });
   const pvc = new THREE.MeshStandardMaterial({ color: 0xb9c7cf, roughness: 0.45 });
-  const tube = (pts, rad, mat) => {
-    const m = new THREE.Mesh(new THREE.TubeGeometry(new THREE.CatmullRomCurve3(pts), pts.length * 6, rad, 6, false), mat);
-    m.castShadow = true; scene.add(m); return m;
+  waterCurves = { main: [], branch: [] }; emitters = [];
+  const tube = (pts, rad, mat, store) => {
+    const curve = new THREE.CatmullRomCurve3(pts);
+    const m = new THREE.Mesh(new THREE.TubeGeometry(curve, pts.length * 6, rad, 6, false), mat);
+    m.castShadow = true; scene.add(m); if (store) store.push(curve); return m;
   };
   const zs = pots.map((p) => p.z), xs = pots.map((p) => p.x);
   const zBack = Math.min(...zs) - 3.8, xL = Math.min(...xs) - 3, xR = Math.max(...xs) + 3.5;
@@ -194,14 +203,99 @@ function buildIrrigation() {
     const lx = list[0].x + 2.2;
     const main = [new THREE.Vector3(lx, 0.45, zBack)];
     list.forEach((p, i) => main.push(new THREE.Vector3(lx + Math.sin(i * 1.7) * 0.15, 0.09, p.z)));
-    tube(main, 0.07, black);
+    tube(main, 0.07, black, waterCurves.main);
     list.forEach((p) => {                      // cabang melewati bibir pot ke emitter merah
       tube([new THREE.Vector3(lx, 0.09, p.z), new THREE.Vector3(p.x + 1.95, 1.0, p.z),
-        new THREE.Vector3(p.x + 1.78, 2.42, p.z), new THREE.Vector3(p.x + 1.1, 2.08, p.z)], 0.045, black);
+        new THREE.Vector3(p.x + 1.78, 2.42, p.z), new THREE.Vector3(p.x + 1.1, 2.08, p.z)], 0.045, black, waterCurves.branch);
+      emitters.push({ pos: new THREE.Vector3(p.x + 1.1, 2.12, p.z), cx: p.x, cz: p.z });
       const e = new THREE.Mesh(new THREE.CylinderGeometry(0.1, 0.1, 0.2, 8), red);
       e.position.set(p.x + 1.1, 2.12, p.z); scene.add(e);
     });
   }
+}
+
+// ---------- simulasi air penyiraman ----------
+function buildWater() {
+  const sph = new THREE.SphereGeometry(1, 8, 6);
+  // air yang mengalir di dalam selang (butiran biru bergerak sepanjang selang)
+  beads = [];
+  waterCurves.main.forEach((c) => { for (let i = 0; i < 8; i++) beads.push({ curve: c, ph: i / 8, sp: 0.1 }); });
+  waterCurves.branch.forEach((c) => { for (let i = 0; i < 3; i++) beads.push({ curve: c, ph: i / 3 + Math.random() * 0.1, sp: 0.45 }); });
+  beadMeshW = new THREE.InstancedMesh(sph, new THREE.MeshStandardMaterial({
+    color: 0x66c2ff, emissive: 0x1b6cb0, emissiveIntensity: 0.7, roughness: 0.2 }), beads.length);
+  beadMeshW.frustumCulled = false; beadMeshW.visible = false; scene.add(beadMeshW);
+
+  // semburan dari emitter ke media tanam
+  drops = [];
+  emitters.forEach((e) => { for (let k = 0; k < DROPS_PER_EMITTER; k++) drops.push({ e, a: 1, life: 0, v: [0, 0, 0] }); });
+  dropMesh = new THREE.InstancedMesh(sph, new THREE.MeshStandardMaterial({
+    color: 0x8fd3ff, emissive: 0x2a82c4, emissiveIntensity: 0.4, transparent: true, opacity: 0.9, roughness: 0.1 }), drops.length);
+  dropMesh.frustumCulled = false; dropMesh.count = 0; scene.add(dropMesh);
+
+  // permukaan media yang basah (kilap biru tipis)
+  sheenMat = new THREE.MeshStandardMaterial({ color: 0x4aa3e0, transparent: true, opacity: 0, roughness: 0.1, depthWrite: false });
+  sheenMesh = new THREE.InstancedMesh(new THREE.CircleGeometry(1.58, 28), sheenMat, pots.length);
+  pots.forEach((p, i) => {
+    dummy.position.set(p.x, MEDIA_TOP + 0.012, p.z); dummy.rotation.set(-Math.PI / 2, 0, 0); dummy.scale.set(1, 1, 1);
+    dummy.updateMatrix(); sheenMesh.setMatrixAt(i, dummy.matrix);
+  });
+  dummy.rotation.set(0, 0, 0);
+  sheenMesh.frustumCulled = false; scene.add(sheenMesh);
+}
+
+const waterActive = () => previewOn || (irrState && irrState.state === "on");
+
+function respawn(d) {
+  const vx = 0.7 + Math.random() * 0.9, vy = 1.6 + Math.random();
+  d.v = [-vx, vy, (Math.random() - 0.5) * 0.9];
+  d.life = (vy + Math.sqrt(vy * vy + 2 * GRAV * 0.1)) / GRAV;     // sampai kembali ke permukaan media
+  d.a = -Math.random() * 0.5;                                      // jeda acak agar tidak serempak
+}
+
+// Mengembalikan true selama masih ada gerakan yang perlu dirender.
+function animateWater(dt) {
+  if (!beadMeshW) return false;
+  const active = waterActive();
+  waterT += dt;
+  wet = clamp(wet + (active ? 0.35 : -0.04) * dt, 0, 1);
+  mediaTopMat.color.setScalar(1 - 0.45 * wet);                     // media tampak lebih gelap saat basah
+  sheenMat.opacity = wet * 0.38;
+
+  beadMeshW.visible = active;
+  if (active) {
+    beads.forEach((b, i) => {
+      b.curve.getPointAt((b.ph + waterT * b.sp) % 1, tmpV);
+      dummy.position.copy(tmpV); dummy.scale.setScalar(0.1); dummy.updateMatrix();
+      beadMeshW.setMatrixAt(i, dummy.matrix);
+    });
+    beadMeshW.instanceMatrix.needsUpdate = true;
+  }
+
+  let alive = 0;
+  drops.forEach((d, i) => {
+    if (d.a >= d.life) { if (!active) { dummy.scale.set(0, 0, 0); dummy.updateMatrix(); dropMesh.setMatrixAt(i, dummy.matrix); return; } respawn(d); }
+    d.a += dt;
+    if (d.a < 0) { dummy.scale.set(0, 0, 0); }
+    else {
+      const t = d.a; alive++;
+      dummy.position.set(d.e.pos.x + d.v[0] * t, d.e.pos.y + d.v[1] * t - 0.5 * GRAV * t * t, d.e.pos.z + d.v[2] * t);
+      dummy.scale.setScalar(0.09);
+    }
+    dummy.updateMatrix(); dropMesh.setMatrixAt(i, dummy.matrix);
+  });
+  dropMesh.count = drops.length; dropMesh.instanceMatrix.needsUpdate = true;
+  return active || alive > 0 || wet > 0.002;
+}
+
+function updateOverlay() {
+  const el = $("irr-overlay"), tx = $("irr-overlay-text");
+  if (!el) return;
+  el.className = "irr-overlay";
+  if (previewOn) { el.classList.add("preview"); tx.textContent = "Pratinjau animasi air (simulasi, bukan data pompa)"; return; }
+  const ir = irrState;
+  if (!ir) { tx.textContent = "Status pompa: memuat…"; return; }
+  if (ir.state === "on") el.classList.add("on");
+  tx.textContent = ir.state === "on" ? "💧 " + ir.label : ir.label;
 }
 
 function buildPlants() {
@@ -411,7 +505,8 @@ function loop() {
   if (!running) return;
   applyPending();
   controls.update();
-  if (needsUpdate || controls.autoRotate) { renderer.render(scene, camera); needsUpdate = false; }
+  const animating = animateWater(Math.min(0.05, clock.getDelta()));
+  if (needsUpdate || controls.autoRotate || animating) { renderer.render(scene, camera); needsUpdate = false; }
   raf = requestAnimationFrame(loop);
 }
 function start() { running = true; if (!raf) raf = requestAnimationFrame(loop); }
@@ -425,6 +520,9 @@ function setup() {
   DT.onDay((d) => { pendingDay = d; needsUpdate = true; if (running) return; if (!pane.hidden) start(); });
   applyPending();
   $("t3-slider").addEventListener("input", (e) => DT.setDay(parseFloat(e.target.value)));
+  $("water-preview").addEventListener("change", (e) => { previewOn = e.target.checked; updateOverlay(); needsUpdate = true; });
+  irrState = (window.DT_SENSOR && window.DT_SENSOR.irrigation) || irrState;
+  updateOverlay();
   $("cam-reset").addEventListener("click", resetCamera);
   $("cam-side").addEventListener("click", () => setPreset("side"));
   $("cam-top").addEventListener("click", () => setPreset("top"));
@@ -440,6 +538,12 @@ function setup() {
   section($("cam-section").checked);
   if (!pane.hidden) start();
 }
+
+// Status penyiraman dari telemetry aktual (diperbarui oleh monitor.js tiap polling).
+document.addEventListener("dt:sensor", (e) => {
+  irrState = e.detail.irrigation || null;
+  if (renderer) { updateOverlay(); needsUpdate = true; if (!pane.hidden && !running) start(); }
+});
 
 function whenReady(fn) {
   if (window.DT && window.DT.ready) fn(); else document.addEventListener("dt:growth-ready", fn, { once: true });

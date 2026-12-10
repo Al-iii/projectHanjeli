@@ -1,0 +1,32 @@
+{% comment %}Grafik sensor bersama (Dashboard & Digital Twin). Perlu: chart.umd.js, monitoring/charts.js, monitoring/charts.css.{% endcomment %}
+<section class="mon" id="monitoring-charts" data-history-url="{% url 'digitaltwin:history_json' %}" data-poll-ms="5000">
+    <div class="mon-head">
+        <div>
+            <h3 class="mon-title">Grafik Sensor</h3>
+            <p class="mon-desc" id="mon-note" role="status">Memuat riwayat…</p>
+        </div>
+        <div class="mon-tools">
+            <label>Rentang
+                <select id="mon-range">
+                    <option value="60" selected>60 pembacaan</option>
+                    <option value="150">150 pembacaan</option>
+                    <option value="300">300 pembacaan</option>
+                </select>
+            </label>
+            <label><input type="checkbox" id="mon-zoom"> Perbesar skala ke data</label>
+        </div>
+    </div>
+    <div class="mon-alert" id="mon-alert" role="status" aria-live="polite" hidden></div>
+    <p class="mon-legend">
+        <span><i class="k-band"></i>Rentang normal</span><span><i class="k-limit"></i>Batas min/maks</span>
+        <span><i class="k-crit"></i>Batas kritis</span><span><b class="k-out">▲</b>Pembacaan di luar batas</span>
+    </p>
+    <div class="mon-grid mon-two">
+        <div class="mon-card" data-key="temperature" data-limits="temperature" data-unit="°C" data-color="#c4551f" data-title="Suhu Udara (°C)"></div>
+        <div class="mon-card" data-key="air_humidity" data-limits="air_humidity" data-unit="%" data-color="#2a78d6" data-title="Kelembapan Udara (%)"></div>
+    </div>
+    <div class="mon-grid">
+        <div class="mon-card" data-key="soil_all" data-limits="soil_adc" data-unit="ADC" data-title="ADC Kelembapan Tanah (3 sensor dan rata-rata)"></div>
+    </div>
+    <p class="mon-foot">Rata-rata = (Sensor 1 + Sensor 2 + Sensor 3) / 3, hanya jika ketiganya valid; selain itu garis rata-rata terputus. Klik label pada legenda untuk menampilkan atau menyembunyikan garis. Ambang ADC mengikuti acuan project (lebih tinggi = lebih kering) dan <strong>kalibrasinya belum diverifikasi</strong>.</p>
+</section>

@@ -4,6 +4,8 @@ import math
 
 from django.utils import timezone
 
+from mqtt_receiver import readings
+
 from . import config
 
 LEVEL_OK, LEVEL_WARN, LEVEL_BAD, LEVEL_NONE = "ok", "warn", "bad", "unknown"
@@ -65,6 +67,74 @@ def _param(value, unit, ranges, key):
     }
 
 
+def thresholds_payload():
+    """Batas min/max tiap grafik. 'critical_*' = batas luar (kritis)."""
+    def env(ranges):
+        return {"min": ranges["normal"][0], "max": ranges["normal"][1],
+                "critical_min": ranges["warn"][0], "critical_max": ranges["warn"][1],
+                "min_label": "Min", "max_label": "Maks"}
+
+    return {
+        "temperature": env(config.TEMP_RANGES),
+        "air_humidity": env(config.RH_RANGES),
+        "soil_adc": {"min": config.SOIL_ADC_WET, "max": config.SOIL_ADC_DRY,
+                     "critical_min": None, "critical_max": None,
+                     "min_label": "Batas basah", "max_label": "Batas kering"},
+    }
+
+
+def soil_status(adc):
+    """(label, level) untuk satu nilai ADC. ADC lebih tinggi = lebih kering."""
+    if not _valid(adc):
+        return "Tidak ada data", LEVEL_NONE
+    if adc > config.SOIL_ADC_DRY:
+        return "Kering (di atas batas)", LEVEL_BAD
+    if adc < config.SOIL_ADC_WET:
+        return "Basah (di bawah batas)", LEVEL_WARN
+    return "Normal", LEVEL_OK
+
+
+def _soil_entry(adc, **extra):
+    label, level = soil_status(adc)
+    return {"adc": adc, "label": label, "level": level, **extra}
+
+
+def _onoff(v):
+    return "--" if v is None else ("ON" if v else "OFF")
+
+
+def irrigation_status(telemetry, live):
+    """
+    Status penyiraman dari telemetry aktual (pompa/katup).
+    Jika data tidak real-time, status TIDAK diketahui: air tidak disimulasikan
+    seolah-olah sedang menyala.
+    """
+    if telemetry is None:
+        return {"state": "unknown", "active": False, "label": "Belum ada data telemetry",
+                "detail": "", "pump": None, "valve": None, "flow_lpm": None, "mode": ""}
+    values = {"pump": telemetry.pump, "valve": telemetry.valve}
+    known = [values[k] for k in config.IRRIGATION_ACTIVE_WHEN if values.get(k) is not None]
+    if not live:
+        state, label = "unknown", "Status tidak diketahui (data tidak diperbarui)"
+    elif not known:
+        state, label = "unknown", "Status pompa/katup tidak tersedia"
+    elif any(known):
+        on = [n for n, k in (("Pompa menyala", "pump"), ("Katup terbuka", "valve"))
+              if k in config.IRRIGATION_ACTIVE_WHEN and values[k]]
+        state, label = "on", "Penyiraman berjalan: " + " · ".join(on)
+    else:
+        state, label = "off", "Tidak sedang menyiram"
+    flow = telemetry.flow_lpm
+    detail = "Pompa: %s · Katup: %s · Aliran: %s" % (
+        _onoff(telemetry.pump), _onoff(telemetry.valve),
+        "--" if flow is None else "%.1f L/menit" % flow)
+    if telemetry.state:
+        detail += " · Mode: %s" % telemetry.state
+    return {"state": state, "active": state == "on", "label": label, "detail": detail,
+            "pump": telemetry.pump, "valve": telemetry.valve, "flow_lpm": flow,
+            "mode": telemetry.state}
+
+
 def build_sensor_payload(telemetry, now=None):
     """Susun payload JSON dari satu baris Telemetry (atau None)."""
     now = now or timezone.now()
@@ -72,21 +142,35 @@ def build_sensor_payload(telemetry, now=None):
         return {
             "available": False,
             "connection": {"state": "none", "label": "Belum ada data telemetry"},
+            "irrigation": irrigation_status(None, False),
             "poll_interval_ms": config.POLL_INTERVAL_MS,
         }
 
     age = max(0, int((now - telemetry.received_at).total_seconds()))
     live = age <= config.STALE_AFTER_SECONDS
 
-    pct, out_of_range = soil_percent(telemetry.soil_adc)
-    soil = _param(pct, "%", config.SOIL_PCT_RANGES, "soil_moisture")
-    soil["adc"] = telemetry.soil_adc
+    sensors = readings.soil_readings(telemetry)
+    average = readings.soil_average(sensors)
+    valid_count = sum(v is not None for v in sensors.values())
+    # Payload tanpa daftar node (data lama/manual): pakai ADC tunggal yang tersimpan.
+    has_nodes = readings.has_soil_nodes(telemetry)
+    soil_adc = average if has_nodes else telemetry.soil_adc
+
+    pct, out_of_range = soil_percent(soil_adc)
+    # ADC di luar kalibrasi: persen tidak ditampilkan karena tidak bisa dipercaya.
+    soil = _param(None if out_of_range else pct, "%", config.SOIL_PCT_RANGES, "soil_moisture")
+    soil["adc"] = soil_adc
     soil["out_of_calibration"] = out_of_range
     soil["calibration"] = {"dry": config.SOIL_ADC_DRY, "wet": config.SOIL_ADC_WET}
     if out_of_range:
-        # ADC di luar rentang kalibrasi: persen tidak bisa dipercaya.
         soil["level"] = LEVEL_BAD
         soil["label"] = "ADC di luar rentang kalibrasi"
+    elif has_nodes and average is None:
+        soil["label"] = "Sensor tidak lengkap (%d/3)" % valid_count
+
+    average_entry = _soil_entry(average, valid_count=valid_count)
+    if average is None:
+        average_entry["label"] = "Tidak lengkap (%d/3 sensor)" % valid_count
 
     return {
         "available": True,
@@ -100,6 +184,14 @@ def build_sensor_payload(telemetry, now=None):
             "state": "live" if live else "stale",
             "label": "Terhubung (real-time)" if live else "Data tidak diperbarui",
         },
+        "irrigation": irrigation_status(telemetry, live),
+        "device_status": telemetry.status,
+        "soil_sensors": [
+            _soil_entry(sensors[number], number=number, address=address)
+            for number, address in readings.SOIL_SENSORS
+        ],
+        "soil_average": average_entry,
+        "thresholds": thresholds_payload(),
         "poll_interval_ms": config.POLL_INTERVAL_MS,
         "stale_after_seconds": config.STALE_AFTER_SECONDS,
         "parameters": {
@@ -216,10 +308,15 @@ def build_history_payload(limit=60):
     rows = list(Telemetry.objects.order_by("-received_at", "-pk")[:limit])[::-1]
     points = []
     for t in rows:
+        sensors = readings.soil_readings(t)
         points.append({
+            "soil_1": sensors[1],
+            "soil_2": sensors[2],
+            "soil_3": sensors[3],
+            "soil_avg": readings.soil_average(sensors),
             "time": timezone.localtime(t.received_at).strftime("%d/%m %H:%M:%S"),
             "temperature": t.temperature,
             "air_humidity": t.air_humidity,
             "soil_adc": t.soil_adc,
         })
-    return {"count": len(points), "points": points}
+    return {"count": len(points), "points": points, "thresholds": thresholds_payload()}
