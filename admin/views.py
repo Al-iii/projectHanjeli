@@ -1,19 +1,28 @@
 
 """View dashboard Modul Administrasi Smart Agriculture."""
 
+from datetime import date, datetime
+from io import BytesIO
 import math
 import re
+from types import SimpleNamespace
 from zoneinfo import ZoneInfo
 
 from django.core.paginator import Paginator
 from django.db import IntegrityError, transaction
 from django.db.models import Count, Max, OuterRef, Prefetch, Subquery
-from django.http import Http404, JsonResponse
+from django.http import Http404, JsonResponse, HttpResponse
 from django.shortcuts import render, get_object_or_404, redirect
 from django.urls import reverse
 from django.utils import timezone
+from django.utils.http import content_disposition_header
 from django.views.decorators.cache import never_cache
 from django.views.decorators.http import require_http_methods
+
+from openpyxl import Workbook
+from openpyxl.styles import Alignment, Border, Font, PatternFill, Side
+from openpyxl.utils import get_column_letter
+from openpyxl.cell.cell import ILLEGAL_CHARACTERS_RE
 
 from .models import DataSoil, DataWeather, Device, Pot, PertumbuhanPot
 from .forms import DeviceForm, PotForm, PertumbuhanPotForm
@@ -149,8 +158,8 @@ def _get_watering_alerts(devices):
         if soil["status"] == "Kering"
     ]
 
-def _get_sensor_history(status="all", page=1):
-    """Filter seluruh riwayat ADC valid sebelum mengambil halaman aktif."""
+def _filtered_sensor_readings(status="all"):
+    """Satu sumber filter/urutan untuk HTML, polling JSON, dan export CSV."""
     active_status = (status or "all").strip().lower()
     if active_status not in dict(HISTORY_STATUS_CHOICES):
         active_status = "all"
@@ -161,7 +170,13 @@ def _get_sensor_history(status="all", page=1):
         readings = readings.filter(soil_adc__gte=ADC_BASAH, soil_adc__lte=ADC_KERING)
     elif active_status == "kering":
         readings = readings.filter(soil_adc__gt=ADC_KERING)
-    paginator = Paginator(readings.order_by("-received_at", "-pk"), HISTORY_PAGE_SIZE)
+    return active_status, readings.order_by("-received_at", "-pk")
+
+
+def _get_sensor_history(status="all", page=1):
+    """Filter seluruh riwayat ADC valid sebelum mengambil halaman aktif."""
+    active_status, readings = _filtered_sensor_readings(status)
+    paginator = Paginator(readings, HISTORY_PAGE_SIZE)
     history_page = paginator.get_page(page)
     history = list(history_page.object_list)
     pots_by_device = {}
@@ -341,6 +356,176 @@ def device_delete(request, device_id):
 # KELOLA POT
 # ==========================================
 
+def _excel_response(filename, sheet_name, title, context, headers, rows):
+    """Laporan Excel bertipe angka/tanggal, tanpa menjalankan teks sebagai formula."""
+    # Habiskan generator query sebelum formatting. Cursor SQLite yang terbuka
+    # selama formatting ribuan sel menahan read lock dan menghambat commit MQTT.
+    rows = list(rows)
+    workbook = Workbook()
+    ws = workbook.active
+    ws.title = sheet_name
+    ws.sheet_view.showGridLines = False
+    last_col = get_column_letter(len(headers))
+    ws.merge_cells(f"A1:{last_col}1")
+    ws.merge_cells(f"A2:{last_col}2")
+    ws["A1"] = title
+    ws["A1"].font = Font(name="Calibri", size=13, bold=True, color="1B4332")
+    ws["A1"].alignment = Alignment(vertical="center", wrap_text=True)
+    now = timezone.localtime(timezone.now(), ZoneInfo("Asia/Jakarta"))
+    months = ("Jan", "Feb", "Mar", "Apr", "Mei", "Jun", "Jul", "Agu", "Sep", "Okt", "Nov", "Des")
+    ws["A2"] = f"Dicetak pada: {now.day} {months[now.month - 1]} {now.year}, {now:%H:%M} WIB | {context}"
+    ws["A2"].font = Font(name="Calibri", size=11, color="475569")
+    ws["A2"].alignment = Alignment(vertical="center", wrap_text=True)
+    ws.row_dimensions[1].height = 30
+    ws.row_dimensions[2].height = 36
+    ws.row_dimensions[3].height = 10
+    ws.row_dimensions[4].height = 26
+    ws.freeze_panes = "A5"
+    edge = Side(style="thin", color="D1D5DB")
+    border = Border(left=edge, right=edge, top=edge, bottom=edge)
+    fills = {color: PatternFill("solid", fgColor=color) for color in
+             ("1B4332", "FFFFFF", "F4F9F6", "DBEAFE", "DCFCE7", "FEE2E2")}
+    status_colors = {"Basah": "DBEAFE", "Normal": "DCFCE7", "Kering": "FEE2E2"}
+    body_font = Font(name="Calibri", size=11, color="1F2937")
+    alignments = {name: Alignment(horizontal=name, vertical="center", wrap_text=True)
+                  for name in ("left", "center", "right")}
+    widths = [len(header) for header in headers]
+    for col, header in enumerate(headers, 1):
+        cell = ws.cell(4, col, header)
+        cell.font = Font(name="Calibri", bold=True, color="FFFFFF")
+        cell.fill = fills["1B4332"]
+        cell.border = border
+        cell.alignment = Alignment(horizontal="center", vertical="center", wrap_text=True)
+    for row_number, values in enumerate(rows, 5):
+        height = 22
+        for col, value in enumerate(values, 1):
+            header = headers[col - 1]
+            if value is None or value == "" or (isinstance(value, float) and not math.isfinite(value)):
+                value = "-"
+            if isinstance(value, str):
+                value = ILLEGAL_CHARACTERS_RE.sub("", value)
+            cell = ws.cell(row_number, col, value)
+            if isinstance(value, str):
+                cell.data_type = "s"  # Termasuk teks '=...', bukan formula Excel.
+            cell.font = body_font
+            cell.border = border
+            cell.fill = fills["FFFFFF" if row_number % 2 else "F4F9F6"]
+            alignment = "left"
+            display = str(value)
+            if isinstance(value, datetime):
+                cell.number_format = 'dd/mm/yyyy hh:mm:ss "WIB"'
+                display = value.strftime("%d/%m/%Y %H:%M:%S WIB")
+                alignment = "center"
+            elif isinstance(value, date):
+                cell.number_format = "dd/mm/yyyy"
+                display = value.strftime("%d/%m/%Y")
+                alignment = "center"
+            elif isinstance(value, (int, float)):
+                cell.number_format = "0.0" if any(term in header for term in ("Tinggi", "Suhu", "Kelembapan")) else "0"
+                display = format(value, ".1f") if cell.number_format == "0.0" else str(value)
+                alignment = "center" if header == "No" else "right"
+            elif header == "Kode Pot" or header.startswith(("Fase", "Kondisi", "Tanggal", "Update")):
+                alignment = "center"
+            if header.startswith("Kondisi Tanah") and value in status_colors:
+                cell.fill = fills[status_colors[value]]
+            cell.alignment = alignments[alignment]
+            widths[col - 1] = max(widths[col - 1], max(map(len, display.splitlines()), default=0))
+            height = max(height, 16 * max(1, len(display.splitlines())))
+        ws.row_dimensions[row_number].height = min(height, 409)
+    for col, width in enumerate(widths, 1):
+        # Excel membatasi lebar kolom hingga 255 karakter; teks panjang tetap wrap.
+        ws.column_dimensions[get_column_letter(col)].width = min(max(width + 5, 12), 255)
+    ws.auto_filter.ref = f"A4:{last_col}{max(4, ws.max_row)}"
+    ws.print_title_rows = "1:4"
+    ws.sheet_properties.pageSetUpPr.fitToPage = True
+    ws.page_setup.orientation = "landscape"
+    ws.page_setup.paperSize = ws.PAPERSIZE_A3
+    ws.page_setup.fitToWidth = 1
+    ws.page_setup.fitToHeight = 0
+    output = BytesIO()
+    workbook.save(output)
+    workbook.close()
+    response = HttpResponse(output.getvalue(), content_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet")
+    response["Content-Disposition"] = content_disposition_header(True, filename)
+    return response
+
+
+@never_cache
+@require_http_methods(["GET"])
+def export_pots_csv(request):
+    pots = sorted(_pots_with_growth_summary().select_related("device_terpasang"), key=natural_pot_sort_key)
+    rows = (
+        [number, pot.pk, pot.jenis_tanaman, pot.tanggal_tanam, _pot_metadata(pot)["umur_hari"],
+         pot.get_fase_pertumbuhan_display(), pot.device_terpasang_id, pot.keterangan,
+         pot.tanggal_update_terakhir, pot.tinggi_terkini_cm, pot.jumlah_batang_terkini, pot.jumlah_catatan]
+        for number, pot in enumerate(pots, start=1)
+    )
+    return _excel_response(f"rekap_semua_pot_{timezone.localdate():%Y%m%d}.xlsx",
+        "Rekap Semua Pot", "REKAP DATA SELURUH POT TANAMAN HANJELI", f"Jumlah pot: {len(pots)}", [
+        "No", "Kode Pot", "Jenis Tanaman", "Tanggal Tanam", "Umur (Hari)", "Fase Pertumbuhan",
+        "Perangkat Terpasang", "Keterangan", "Update Terakhir", "Tinggi Terkini (cm)",
+        "Jumlah Batang", "Total Catatan",
+    ], rows)
+
+
+@never_cache
+@require_http_methods(["GET"])
+def export_pot_growth_csv(request, kode_pot):
+    pot = get_object_or_404(Pot, pk=kode_pot)
+    history = pot.riwayat_pertumbuhan.order_by("tanggal", "id")
+    rows = (
+        [number, pot.pk, pot.jenis_tanaman, pot.tanggal_tanam, pot.get_fase_pertumbuhan_display(),
+         row.tanggal, (row.tanggal - pot.tanggal_tanam).days if pot.tanggal_tanam else None,
+         row.tinggi_cm, row.jumlah_batang]
+        for number, row in enumerate(history.iterator(chunk_size=2000), 1)
+    )
+    safe_code = re.sub(r"[^A-Za-z0-9_-]+", "_", pot.pk)
+    return _excel_response(f"riwayat_pertumbuhan_{safe_code}_{timezone.localdate():%Y%m%d}.xlsx",
+        "Riwayat Pertumbuhan", f"RIWAYAT PERTUMBUHAN TANAMAN — {pot.pk.upper()}",
+        f"Jenis tanaman: {pot.jenis_tanaman} | Tanggal tanam: {pot.tanggal_tanam:%d/%m/%Y}", [
+        "No", "Kode Pot", "Jenis Tanaman", "Tanggal Tanam", "Fase Pertumbuhan", "Tanggal Pengukuran",
+        "Hari Ke-", "Tinggi Tanaman (cm)", "Jumlah Batang",
+    ], rows)
+
+
+def _historical_soil_channels(payload):
+    """Baca channel pada saat telemetry diterima; jangan campur snapshot saat ini."""
+    soil = payload.get("soil") if isinstance(payload, dict) else None
+    nodes = soil.get("nodes") if isinstance(soil, dict) else None
+    readings = []
+    if isinstance(nodes, list):
+        for node in nodes:
+            if not isinstance(node, dict) or type(node.get("address")) is not int:
+                continue
+            if node["address"] in SOIL_CHANNELS:
+                readings.append(SimpleNamespace(
+                    address=node["address"], adc=None if node.get("online") is False else node.get("adc"),
+                ))
+    return _get_soil_channels(readings)
+
+
+@never_cache
+@require_http_methods(["GET"])
+def export_sensor_csv(request):
+    active_status, readings = _filtered_sensor_readings(request.GET.get("status"))
+
+    def rows():
+        for number, item in enumerate(readings.only(
+            "device_id", "received_at", "temperature", "air_humidity", "raw_payload",
+        ).iterator(chunk_size=2000), 1):
+            row = [number, timezone.localtime(item.received_at, ZoneInfo("Asia/Jakarta")).replace(tzinfo=None),
+                   item.device_id, item.temperature, item.air_humidity]
+            for channel in _historical_soil_channels(item.raw_payload):
+                row.extend([channel["adc"], channel["status"]])
+            yield row
+
+    return _excel_response(f"rekap_data_sensor_{timezone.localdate():%Y%m%d}.xlsx",
+        "Rekap Data Sensor", "REKAP DATA PEMBACAAN SENSOR IOT",
+        f"Filter status riwayat: {dict(HISTORY_STATUS_CHOICES)[active_status]} | Semua halaman | Waktu WIB", [
+        "No", "Waktu Pembacaan", "ID Perangkat", "Suhu Udara (°C)", "Kelembapan Udara (%)",
+        "Nilai ADC Ch 17", "Kondisi Tanah Ch 17", "Nilai ADC Ch 18", "Kondisi Tanah Ch 18", "Nilai ADC Ch 19", "Kondisi Tanah Ch 19",
+    ], rows())
+
 def pot_list(request):
     """Tampilkan seluruh pot dengan perangkat terkait."""
 
@@ -407,7 +592,7 @@ def _pot_environment(pot):
 @require_http_methods(["GET", "POST"])
 def pot_detail(request, kode_pot):
     pot = get_object_or_404(Pot.objects.select_related("device_terpasang"), pk=kode_pot)
-    form = PertumbuhanPotForm(request.POST if request.method == "POST" else None)
+    form = PertumbuhanPotForm(request.POST if request.method == "POST" else None, pot=pot)
     if request.method == "POST" and form.is_valid():
         entry = form.save(commit=False)
         entry.pot = pot
@@ -423,7 +608,7 @@ def pot_detail(request, kode_pot):
 @require_http_methods(["GET", "POST"])
 def pertumbuhan_update(request, kode_pot, log_id):
     entry = get_object_or_404(PertumbuhanPot.objects.select_related("pot"), pk=log_id, pot_id=kode_pot)
-    form = PertumbuhanPotForm(request.POST if request.method == "POST" else None, instance=entry)
+    form = PertumbuhanPotForm(request.POST if request.method == "POST" else None, instance=entry, pot=entry.pot)
     if request.method == "POST" and form.is_valid():
         form.save()
         return redirect("administrasi:pot_detail", kode_pot=kode_pot)

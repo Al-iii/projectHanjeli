@@ -3,9 +3,12 @@
 {% block title %}Kelola Pot{% endblock %}
 
 {% block content %}
-<div class="d-flex justify-content-between align-items-center mb-3">
+<div class="d-flex flex-wrap justify-content-between align-items-center gap-2 mb-3">
   <h1 class="h3 mb-0">Kelola Pot</h1>
-  <a href="{% url 'administrasi:pot_create' %}" class="btn btn-success">Tambah Pot</a>
+  <div class="d-flex gap-2">
+    <a href="{% url 'administrasi:export_pots_csv' %}" class="btn btn-outline-success">Export Rekap Excel</a>
+    <a href="{% url 'administrasi:pot_create' %}" class="btn btn-success">Tambah Pot</a>
+  </div>
 </div>
 
 <div class="table-responsive">
