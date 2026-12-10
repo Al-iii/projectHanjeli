@@ -4,7 +4,10 @@
 <a href="{% url 'administrasi:pot_list' %}" class="link-success">← Kembali ke Kelola Pot</a>
 <div class="d-flex flex-wrap justify-content-between align-items-center gap-2 my-3">
   <div><h1 class="h3 mb-1">{{ pot.kode_pot }} · {{ pot.jenis_tanaman }}</h1><p class="text-secondary mb-0">Catatan tinggi tanaman dan jumlah batang Hanjeli.</p></div>
-  <a href="{% url 'administrasi:pot_update' pot.kode_pot %}" class="btn btn-outline-success">Edit informasi pot</a>
+  <div class="d-flex flex-wrap gap-2">
+    <a href="{% url 'administrasi:export_pot_growth_csv' pot.kode_pot %}" class="btn btn-success">Export Excel</a>
+    <a href="{% url 'administrasi:pot_update' pot.kode_pot %}" class="btn btn-outline-success">Edit informasi pot</a>
+  </div>
 </div>
 <p class="alert alert-info small">Dataset awal mencakup <strong>25 pot, POT-1 sampai POT-25</strong>, masing-masing dengan <strong>5 titik pengukuran mingguan</strong> kronologis pada hari ke-7, 14, 21, 28, dan 35 setelah tanam. Data ini merupakan <strong>dataset simulasi</strong>; gunakan pengukuran lapangan untuk analisis kondisi tanaman sebenarnya.</p>
 <div class="row g-3 mb-4">

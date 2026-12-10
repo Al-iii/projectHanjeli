@@ -126,6 +126,8 @@
         <section class="card table-card mt-4" aria-labelledby="sensor-history-title">
           <div class="card-header bg-white border-0 rounded-top-4 px-4 pt-4 pb-3">
             <h2 id="sensor-history-title" class="h5 fw-bold mb-1">Riwayat Pembacaan Sensor</h2>
+            <a id="sensor-export-csv" href="{% url 'administrasi:export_sensor_csv' %}?status={{ pagination.active_status|urlencode }}" data-export-url="{% url 'administrasi:export_sensor_csv' %}" class="btn btn-sm btn-outline-success my-2">Export Excel</a>
+            <p class="small text-secondary">Export mencakup semua halaman sesuai filter status riwayat, dengan waktu WIB. Kolom channel bertanda - jika pembacaan historisnya tidak tersedia.</p>
             <p class="small text-secondary mb-3">10 pembacaan per halaman, terbaru di atas. Hanya ADC valid. Waktu penerimaan (WIB); pot mengikuti pemasangan saat ini.</p>
             <div id="history-filters" class="d-flex flex-wrap gap-2" role="group" aria-label="Filter status tanah">
               {% for value, label in history_filters %}
@@ -174,6 +176,7 @@
       const main = document.getElementById("main-content");
       const tableBody = document.getElementById("device-table-body");
       const refreshStatus = document.getElementById("refresh-status");
+      const exportLink = document.getElementById("sensor-export-csv");
       const wateringBanner = document.getElementById("watering-alert-banner");
       const wateringList = document.getElementById("watering-alert-list");
       let lastWateringAlerts = null;
@@ -198,6 +201,10 @@
         url.searchParams.set("status", currentStatus);
         url.searchParams.set("page", String(currentPage));
         window.history.replaceState(window.history.state, "", url);
+        const exportUrl = new URL(exportLink.dataset.exportUrl, window.location.href);
+        exportUrl.search = url.search;
+        exportUrl.searchParams.delete("page");
+        exportLink.href = exportUrl.href;
       };
 
       const renderFilterButtons = () => {

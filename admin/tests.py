@@ -1,3 +1,5 @@
+import io
+from openpyxl import load_workbook
 import json
 from datetime import date, datetime, timezone as datetime_timezone
 from importlib import import_module
@@ -479,7 +481,7 @@ class PotCodeValidationTests(AdminTestCase):
         pot = Pot.objects.create(**{**self.data("POT-1"), "device_terpasang": None})
         urls = (reverse("administrasi:pot_create"), reverse("administrasi:pot_update", args=[pot.pk]))
         for url in urls:
-            for word in ("create", "tambah", "edit", "delete", "hapus", "api", "data", "pertumbuhan"):
+            for word in ("create", "tambah", "edit", "delete", "hapus", "api", "data", "pertumbuhan", "export-csv"):
                 for code in (word, word.upper(), f" {word.title()} "):
                     with self.subTest(url=url, code=code):
                         response = self.client.post(url, self.data(code))
@@ -952,6 +954,234 @@ class DiversePotSeedTests(AdminTestCase):
         self.seed()
         self.assertTrue(PertumbuhanPot.objects.filter(pk=legacy.pk, pot_id="POT 1").exists())
         self.assertEqual(Pot.objects.get(pk="POT-1").riwayat_pertumbuhan.count(), 5)
+
+
+class ExcelExportTests(AdminTestCase):
+    POT_HEADER = ["No", "Kode Pot", "Jenis Tanaman", "Tanggal Tanam", "Umur (Hari)", "Fase Pertumbuhan",
+                  "Perangkat Terpasang", "Keterangan", "Update Terakhir", "Tinggi Terkini (cm)",
+                  "Jumlah Batang", "Total Catatan"]
+    GROWTH_HEADER = ["No", "Kode Pot", "Jenis Tanaman", "Tanggal Tanam", "Fase Pertumbuhan", "Tanggal Pengukuran",
+                     "Hari Ke-", "Tinggi Tanaman (cm)", "Jumlah Batang"]
+    SENSOR_HEADER = ["No", "Waktu Pembacaan", "ID Perangkat", "Suhu Udara (°C)", "Kelembapan Udara (%)",
+                     "Nilai ADC Ch 17", "Kondisi Tanah Ch 17", "Nilai ADC Ch 18", "Kondisi Tanah Ch 18",
+                     "Nilai ADC Ch 19", "Kondisi Tanah Ch 19"]
+
+    def pot(self, code="POT-1", **kwargs):
+        return Pot.objects.create(**{
+            "kode_pot": code, "jenis_tanaman": "Hanjeli", "tanggal_tanam": date(2026, 10, 21),
+            "fase_pertumbuhan": "Bibit", **kwargs,
+        })
+
+    def download(self, url, query=None, filename=None):
+        response = self.client.get(url, query or {})
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.headers["Content-Type"], "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet")
+        self.assertIn("no-store", response.headers["Cache-Control"])
+        if filename:
+            self.assertEqual(response.headers["Content-Disposition"], f'attachment; filename="{filename}_{timezone.localdate():%Y%m%d}.xlsx"')
+        workbook = load_workbook(io.BytesIO(response.content))
+        ws = workbook.active
+        self.sheet = ws
+        expected = ("Rekap Semua Pot", "REKAP DATA SELURUH POT TANAMAN HANJELI") if url == "/sensor/pot/export-csv/" else (
+            ("Rekap Data Sensor", "REKAP DATA PEMBACAAN SENSOR IOT") if url == "/sensor/export-csv/" else
+            ("Riwayat Pertumbuhan", "RIWAYAT PERTUMBUHAN TANAMAN — POT"))
+        self.assertEqual(ws.title, expected[0])
+        self.assertTrue(ws["A1"].value.startswith(expected[1]))
+        self.assertTrue(ws["A1"].font.bold)
+        self.assertEqual(ws["A1"].font.sz, 13)
+        self.assertEqual(ws["A1"].font.color.rgb, "001B4332")
+        self.assertIn("Dicetak pada:", ws["A2"].value)
+        self.assertIn("WIB", ws["A2"].value)
+        self.assertEqual(len(ws.merged_cells.ranges), 2)
+        self.assertEqual(ws.freeze_panes, "A5")
+        self.assertEqual(ws.row_dimensions[4].height, 26)
+        self.assertEqual(ws["A4"].fill.fgColor.rgb, "001B4332")
+        self.assertEqual(ws["A4"].font.color.rgb, "00FFFFFF")
+        self.assertEqual(ws["A4"].alignment.horizontal, "center")
+        self.assertTrue(all(cell.value is None for cell in ws[3]))
+        for row in ws.iter_rows(min_row=4):
+            for cell in row:
+                self.assertNotEqual(cell.data_type, "f")
+                self.assertEqual(cell.border.bottom.style, "thin")
+                self.assertTrue(cell.alignment.wrap_text)
+                self.assertGreaterEqual(ws.column_dimensions[cell.column_letter].width, 12)
+        result = [list(row) for row in ws.iter_rows(min_row=4, values_only=True)]
+        workbook.close()
+        return result
+
+    def test_pot_export_natural_order_latest_values_and_no_n_plus_one(self):
+        device = Device.objects.create(device_id="CSV-DEVICE")
+        for code in ("POT-25", "POT-10", "POT-2", "POT-1"):
+            self.pot(code, device_terpasang=device)
+        for day, height, stems in (("2026-11-04", 33, 5), ("2026-10-28", 20, 3), ("2026-11-04", 34, 6)):
+            PertumbuhanPot.objects.create(pot_id="POT-1", tanggal=day, tinggi_cm=height, jumlah_batang=stems)
+        with self.assertNumQueries(1):
+            rows = self.download("/sensor/pot/export-csv/", filename="rekap_semua_pot")
+        self.assertEqual(rows[0], self.POT_HEADER)
+        self.assertEqual([row[1] for row in rows[1:]], ["POT-1", "POT-2", "POT-10", "POT-25"])
+        self.assertEqual(rows[1], [1, "POT-1", "Hanjeli", datetime(2026, 10, 21),
+                                    max(0, (timezone.localdate() - date(2026, 10, 21)).days),
+                                    "Bibit", "CSV-DEVICE", "-", datetime(2026, 11, 4), 34, 6, 3])
+        self.assertIn("Jumlah pot: 4", self.sheet["A2"].value)
+        self.assertEqual(self.sheet["A5"].fill.fgColor.rgb, "00FFFFFF")
+        self.assertEqual(self.sheet["A6"].fill.fgColor.rgb, "00F4F9F6")
+        self.assertEqual(self.sheet["J5"].alignment.horizontal, "right")
+        self.assertEqual(self.sheet["H5"].alignment.horizontal, "left")
+        self.assertEqual(rows[2][-4:], ["-", "-", "-", 0])
+        self.assertEqual([row[0] for row in rows[1:]], [1, 2, 3, 4])
+
+    def test_growth_export_is_chronological_stable_and_scoped_to_pot(self):
+        self.pot()
+        self.pot("POT-2")
+        for code, day, height in (("POT-1", "2026-11-04", 33), ("POT-1", "2026-10-28", 20),
+                                  ("POT-1", "2026-11-04", 34), ("POT-2", "2026-10-28", 99)):
+            PertumbuhanPot.objects.create(pot_id=code, tanggal=day, tinggi_cm=height, jumlah_batang=3)
+        rows = self.download("/sensor/pot/POT-1/export-csv/", filename="riwayat_pertumbuhan_POT-1")
+        self.assertEqual(rows[0], self.GROWTH_HEADER)
+        self.assertIn("Tanggal tanam: 21/10/2026", self.sheet["A2"].value)
+        self.assertEqual(rows[1:], [
+            [1, "POT-1", "Hanjeli", datetime(2026, 10, 21), "Bibit", datetime(2026, 10, 28), 7, 20, 3],
+            [2, "POT-1", "Hanjeli", datetime(2026, 10, 21), "Bibit", datetime(2026, 11, 4), 14, 33, 3],
+            [3, "POT-1", "Hanjeli", datetime(2026, 10, 21), "Bibit", datetime(2026, 11, 4), 14, 34, 3],
+        ])
+
+    def test_empty_exports_have_headers_missing_pot_is_404_and_writes_are_rejected(self):
+        self.assertEqual(self.download("/sensor/pot/export-csv/"), [self.POT_HEADER])
+        self.assertEqual(self.download("/sensor/export-csv/"), [self.SENSOR_HEADER])
+        self.pot()
+        self.assertEqual(self.download("/sensor/pot/POT-1/export-csv/"), [self.GROWTH_HEADER])
+        self.assertEqual(self.client.get("/sensor/pot/MISSING/export-csv/").status_code, 404)
+        for url in ("/sensor/pot/export-csv/", "/sensor/pot/POT-1/export-csv/", "/sensor/export-csv/"):
+            self.assertEqual(self.client.post(url).status_code, 405)
+            self.assertEqual(self.client.delete(url).status_code, 405)
+        self.assertEqual(Pot.objects.count(), 1)
+        self.assertEqual(PertumbuhanPot.objects.count(), 0)
+
+    def test_excel_preserves_unicode_and_formula_like_text_safely(self):
+        self.pot("POT 1", jenis_tanaman='Hanjeli é, "lokal"', keterangan="Baris satu\nBaris dua")
+        self.pot("POT-2", jenis_tanaman="=1+1", keterangan="  +SUM(1,2)")
+        rows = self.download("/sensor/pot/export-csv/")
+        self.assertEqual(rows[1][2], 'Hanjeli é, "lokal"')
+        self.assertEqual(rows[1][7], "Baris satu\nBaris dua")
+        self.assertEqual(rows[2][2], "=1+1")
+        self.assertEqual(rows[2][7], "  +SUM(1,2)")
+        self.download(reverse("administrasi:export_pot_growth_csv", args=["POT 1"]), filename="riwayat_pertumbuhan_POT_1")
+
+    def test_sensor_export_uses_historical_channels_wib_and_preserves_zero(self):
+        device = Device.objects.create(device_id="CSV-DEVICE")
+        DataSoil.objects.create(device=device, address=17, adc=999)
+        row = Telemetry.objects.create(device_id=device.pk, temperature=0, air_humidity=0, soil_adc=1500,
+            raw_payload={"soil": {"nodes": [{"address": 17, "adc": 0}, {"address": 18, "adc": 1200},
+                                              {"address": 19, "adc": 2501}]}})
+        Telemetry.objects.filter(pk=row.pk).update(received_at=datetime(2026, 12, 9, 20, 30, tzinfo=datetime_timezone.utc))
+        rows = self.download("/sensor/export-csv/", filename="rekap_data_sensor")
+        self.assertEqual(rows[0], self.SENSOR_HEADER)
+        self.assertEqual(rows[1], [1, datetime(2026, 12, 10, 3, 30), "CSV-DEVICE", 0, 0,
+                                   0, "Basah", 1200, "Normal", 2501, "Kering"])
+        self.assertEqual(self.sheet["G5"].fill.fgColor.rgb, "00DBEAFE")
+        self.assertEqual(self.sheet["I5"].fill.fgColor.rgb, "00DCFCE7")
+        self.assertEqual(self.sheet["K5"].fill.fgColor.rgb, "00FEE2E2")
+        self.assertEqual(self.sheet["D5"].data_type, "n")
+        self.assertEqual(self.sheet["D5"].number_format, "0.0")
+        self.assertEqual(self.sheet["B5"].data_type, "d")
+        self.assertIn("WIB", self.sheet["B5"].number_format)
+        self.assertEqual(Telemetry.objects.count(), 1)
+        self.assertEqual(DataSoil.objects.get().adc, 999)
+
+    def test_sensor_export_filter_matches_ui_and_ignores_pagination(self):
+        for value in (None, -1, 0, 1199, 1200, 2500, 2501):
+            Telemetry.objects.create(device_id=f"ADC-{value}", soil_adc=value)
+        for number in range(12):
+            Telemetry.objects.create(device_id=f"DRY-{number}", soil_adc=2700)
+        for status in ("all", "basah", "normal", "kering", " KERING ", "unknown"):
+            query = {"status": status, "page": "999"}
+            rows = self.download("/sensor/export-csv/", query)
+            self.assertIn("Filter status riwayat:", self.sheet["A2"].value)
+            json_data = self.client.get("/sensor/data/", query).json()
+            self.assertEqual(len(rows) - 1, json_data["pagination"]["total_items"])
+            expected = []
+            for page in range(1, json_data["pagination"]["total_pages"] + 1):
+                data = self.client.get("/sensor/data/", {"status": status, "page": page}).json()
+                expected.extend(row["device_id"] for row in data["sensor_history"])
+            self.assertEqual([row[2] for row in rows[1:]], expected)
+        self.assertEqual(len(self.download("/sensor/export-csv/", {"status": "kering", "page": "abc"})), 14)
+
+    def test_missing_invalid_and_offline_channel_history_is_blank(self):
+        for payload in ({}, [], "invalid", {"soil": []}, {"soil": {"nodes": "invalid"}},
+                        {"soil": {"nodes": [None, "invalid", {"address": []}, {"address": 17, "adc": "=1"},
+                                            {"address": 18, "adc": -1}, {"address": 19, "adc": 3000, "online": False}]}}):
+            Telemetry.objects.create(device_id="LEGACY", soil_adc=1500, raw_payload=payload)
+        rows = self.download("/sensor/export-csv/")
+        self.assertEqual(len(rows), 7)
+        self.assertTrue(all(row[5:] == ["-"] * 6 for row in rows[1:]))
+
+    def test_sensor_excel_text_and_formula_protection(self):
+        Telemetry.objects.create(device_id="=NODE", soil_adc=1500)
+        rows = self.download("/sensor/export-csv/")
+        self.assertEqual(rows[1][2], "=NODE")
+
+    def test_export_buttons_and_static_route_precedence(self):
+        self.pot()
+        self.assertEqual(resolve("/sensor/pot/export-csv/").url_name, "export_pots_csv")
+        self.assertContains(self.client.get("/sensor/pot/"), 'href="/sensor/pot/export-csv/"')
+        self.assertContains(self.client.get("/sensor/pot/POT-1/"), 'href="/sensor/pot/POT-1/export-csv/"')
+        self.assertContains(self.client.get("/sensor/", {"status": "KERING", "page": 2}),
+                            'href="/sensor/export-csv/?status=kering"')
+
+
+class ExcelSqliteConcurrencyTests(SimpleTestCase):
+    def test_excel_formatting_releases_reader_lock_before_other_writer_commits(self):
+        import sqlite3
+        from pathlib import Path
+        from tempfile import TemporaryDirectory
+        from openpyxl.worksheet.worksheet import Worksheet
+        from .views import _excel_response
+
+        # Database file terpisah: tidak menyentuh db.sqlite3 produksi.
+        with TemporaryDirectory() as directory:
+            path = str(Path(directory) / "export-test.sqlite3")
+            reader = sqlite3.connect(path, timeout=0.1)
+            writer = sqlite3.connect(path, timeout=0.1)
+            try:
+                reader.execute("PRAGMA journal_mode=DELETE")
+                reader.execute("CREATE TABLE readings (adc INTEGER)")
+                reader.executemany("INSERT INTO readings VALUES (?)", [(i,) for i in range(100)])
+                reader.commit()
+                cursor = reader.execute("SELECT adc FROM readings")
+                cursor.fetchone()
+                writer.execute("INSERT INTO readings VALUES (999)")
+                with self.assertRaisesRegex(sqlite3.OperationalError, "locked"):
+                    writer.commit()
+                writer.rollback()
+                cursor.close()
+
+                def rows():
+                    cursor = reader.execute("SELECT adc FROM readings ORDER BY adc")
+                    try:
+                        yield from cursor
+                    finally:
+                        cursor.close()
+
+                original_cell = Worksheet.cell
+                commits = []
+                def cell_during_export(sheet, row, column, value=None):
+                    if row == 5 and column == 1:
+                        writer.execute("INSERT INTO readings VALUES (999)")
+                        writer.commit()
+                        commits.append(True)
+                    return original_cell(sheet, row, column, value)
+
+                with patch.object(Worksheet, "cell", cell_during_export):
+                    response = _excel_response("test.xlsx", "Sensor", "SENSOR", "Uji", ["ADC"], rows())
+                self.assertEqual(commits, [True])
+                workbook = load_workbook(io.BytesIO(response.content))
+                self.assertEqual(workbook.active.max_row, 104)
+                self.assertEqual(workbook.active["A104"].value, 99)
+                workbook.close()
+                self.assertEqual(writer.execute("SELECT COUNT(*) FROM readings").fetchone()[0], 101)
+            finally:
+                reader.close()
+                writer.close()
 
 
 class WorkerHistoryIntegrationTests(TransactionTestCase):

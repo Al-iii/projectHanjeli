@@ -38,14 +38,17 @@ urlpatterns = [
 
 # Rute CRUD Pot ditambahkan setelah rute yang sudah ada.
 urlpatterns += [
+    path("export-csv/", views.export_sensor_csv, name="export_sensor_csv"),
     path("device/create/", views.device_create, name="device_create"),
     path("device/<str:device_id>/edit/", views.device_update, name="device_update"),
     path("device/<str:device_id>/delete/", views.device_delete, name="device_delete"),
     path("pot/", views.pot_list, name="pot_list"),
+    path("pot/export-csv/", views.export_pots_csv, name="export_pots_csv"),
     path("pot/create/", views.pot_create, name="pot_create"),
     path("pot/<str:kode_pot>/edit/", views.pot_update, name="pot_update"),
     path("pot/<str:kode_pot>/delete/", views.pot_delete, name="pot_delete"),
     path("pot/<str:kode_pot>/", views.pot_detail, name="pot_detail"),
+    path("pot/<str:kode_pot>/export-csv/", views.export_pot_growth_csv, name="export_pot_growth_csv"),
     path("pot/<str:kode_pot>/pertumbuhan/<int:log_id>/edit/", views.pertumbuhan_update, name="pertumbuhan_update"),
     path("pot/<str:kode_pot>/pertumbuhan/<int:log_id>/delete/", views.pertumbuhan_delete, name="pertumbuhan_delete"),
     path("api/pots/", views.api_pots, name="api_pots"),
