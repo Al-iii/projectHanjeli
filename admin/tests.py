@@ -1,10 +1,11 @@
 import io
 from openpyxl import load_workbook
 import json
-from datetime import date, datetime, timezone as datetime_timezone
+from datetime import date, datetime, timedelta, timezone as datetime_timezone
 from importlib import import_module
 from types import SimpleNamespace
 from unittest.mock import patch
+from zoneinfo import ZoneInfo
 
 from django.db import IntegrityError, connection
 from django.db.migrations.executor import MigrationExecutor
@@ -17,6 +18,39 @@ from mqtt_receiver.models import Telemetry
 from .models import DataSoil, DataWeather, Device, Pot, PertumbuhanPot
 from .forms import PotForm, PertumbuhanPotForm
 from .views import klasifikasi_status_tanah, natural_pot_sort_key
+
+WIB = ZoneInfo("Asia/Jakarta")
+
+
+def make_reading(device_id, channels=None, at=None, **kwargs):
+    """Telemetry dengan node tanah per channel ({address: adc}) seperti payload MQTT."""
+    fields = {
+        "device_id": device_id, "temperature": 25.2, "air_humidity": 61.1,
+        "soil_adc": 386, "pump": False, "valve": False,
+        "raw_payload": {"soil": {"nodes": [
+            {"address": address, "online": True, "adc": adc}
+            for address, adc in (channels or {}).items()
+        ]}} if channels is not None else {},
+    }
+    fields.update(kwargs)
+    row = Telemetry.objects.create(**fields)
+    if at is not None:
+        Telemetry.objects.filter(pk=row.pk).update(received_at=at)
+        row.refresh_from_db()
+    return row
+
+
+def channel_adc(history_row, channel):
+    return next(c["adc"] for c in history_row["soil_channels"] if c["channel"] == channel)
+
+
+def all_history(client, query):
+    """Gabungkan seluruh halaman /sensor/data/ untuk filter yang sama."""
+    first = client.get("/sensor/data/", {**query, "page": 1}).json()
+    rows = list(first["sensor_history"])
+    for page in range(2, first["pagination"]["total_pages"] + 1):
+        rows.extend(client.get("/sensor/data/", {**query, "page": page}).json()["sensor_history"])
+    return rows
 
 
 class SoilClassificationTests(SimpleTestCase):
@@ -47,15 +81,6 @@ class SensorMonitoringTests(AdminTestCase):
             fase_pertumbuhan="Bibit", device_terpasang=self.device,
         )
 
-    def reading(self, **kwargs):
-        fields = {
-            "device_id": self.device.pk, "temperature": 25.2,
-            "air_humidity": 61.1, "soil_adc": 386,
-            "pump": False, "valve": False,
-        }
-        fields.update(kwargs)
-        return Telemetry.objects.create(**fields)
-
     def test_routes_sidebar_and_empty_states(self):
         self.assertEqual(reverse("dashboard_main"), "/")
         self.assertEqual(reverse("administrasi:kelola_sensor"), "/sensor/")
@@ -70,129 +95,247 @@ class SensorMonitoringTests(AdminTestCase):
         page = self.client.get("/sensor/")
         self.assertContains(page, 'href="/"')
         self.assertContains(page, 'data-json-url="/sensor/data/"')
-        self.assertContains(page, "Belum ada riwayat pembacaan sensor.")
+        self.assertContains(page, "Tidak ada data pembacaan sensor yang sesuai dengan filter saat ini.")
         self.assertRedirects(self.client.get("/sensor"), "/sensor/", status_code=301)
         for old_url in ("/admin", "/admin/", "/admin/sensor/", "/admin-dashboard/", "/main-dashboard/"):
             with self.subTest(old_url=old_url):
                 self.assertEqual(self.client.get(old_url).status_code, 404)
 
+    def reading(self, channels=None, at=None, **kwargs):
+        return make_reading(self.device.pk, channels, at, **kwargs)
+
     def test_history_is_paginated_and_polling_never_writes(self):
         DataWeather.objects.create(device=self.device, temp=25.2, rh=61.1, lux=0)
         DataSoil.objects.create(device=self.device, address=18, adc=386)
         for adc in range(21):
-            self.reading(soil_adc=adc)
+            self.reading({18: adc})
         response = self.client.get(reverse("administrasi:data_sensor_json"))
         data = response.json()
         self.assertIn("no-store", response.headers["Cache-Control"])
         self.assertEqual(len(data["sensor_history"]), 10)
-        self.assertEqual(data["sensor_history"][0]["adc"], 20)
-        self.assertEqual(data["sensor_history"][-1]["adc"], 11)
+        self.assertEqual(channel_adc(data["sensor_history"][0], 18), 20)
+        self.assertEqual(channel_adc(data["sensor_history"][-1], 18), 11)
+        self.assertEqual(data["total_count"], 21)
+        self.assertEqual(data["filters"], {"status": "all", "start_date": "", "end_date": ""})
         self.assertEqual(data["pagination"], {
             "current_page": 1, "total_pages": 3, "total_items": 21,
+            "start_index": 1, "end_index": 10,
             "has_previous": False, "has_next": True,
-            "previous_page_number": None, "next_page_number": 2, "active_status": "all",
+            "previous_page_number": None, "next_page_number": 2,
+            "active_status": "all", "start_date": "", "end_date": "",
         })
         second = self.client.get("/sensor/data/?page=2").json()
-        self.assertEqual([r["adc"] for r in second["sensor_history"]], list(range(10, 0, -1)))
+        self.assertEqual([channel_adc(r, 18) for r in second["sensor_history"]], list(range(10, 0, -1)))
         last = self.client.get("/sensor/data/?page=3").json()
-        self.assertEqual([r["adc"] for r in last["sensor_history"]], [0])
+        self.assertEqual([channel_adc(r, 18) for r in last["sensor_history"]], [0])
+        self.assertEqual((last["pagination"]["start_index"], last["pagination"]["end_index"]), (21, 21))
         self.assertFalse(last["pagination"]["has_next"])
         self.assertEqual(data["sensor_history"][0]["pots"], [self.pot.pk])
-        self.assertEqual(data["sensor_history"][0]["status_tanah"], "Basah")
+        self.assertEqual(
+            [(c["channel"], c["status"]) for c in data["sensor_history"][0]["soil_channels"]],
+            [(17, None), (18, "Basah"), (19, None)],
+        )
         self.assertEqual(data["devices"][0]["soil"], [{"address": 18, "adc": 386}])
         self.assertEqual(data["summary"]["online"], 1)
         self.client.get(reverse("administrasi:data_sensor_json"))
         self.assertEqual(Telemetry.objects.count(), 21)
-        self.assertContains(self.client.get("/sensor/"), "POT-TEST")
+        page = self.client.get("/sensor/")
+        self.assertContains(page, "POT-TEST")
+        self.assertContains(page, "Menampilkan 1–10 dari 21 pembacaan")
+        self.assertEqual(page.context["total_count"], 21)
 
-    def test_status_filters_use_boundaries_and_exclude_invalid_adc(self):
-        for adc in (None, -1, 0, 1199, 1200, 2500, 2501):
-            self.reading(soil_adc=adc)
-        for status, values in (
-            ("basah", [1199, 0]), ("normal", [2500, 1200]), ("kering", [2501]),
-            ("all", [2501, 2500, 1200, 1199, 0]),
-        ):
-            with self.subTest(status=status):
-                query = {"status": status.upper(), "page": "1"}
-                response = self.client.get("/sensor/data/", query)
-                self.assertEqual(response.status_code, 200)
-                payload = response.json()
-                self.assertEqual([row["adc"] for row in payload["sensor_history"]], values)
+    def make_status_matrix(self):
+        """Satu baris per skenario; label = device_id."""
+        rows = {
+            "MIX": {17: 3000, 18: 500, 19: 1500},       # Kering, Basah, Normal sekaligus
+            "WET-17": {17: 1199},
+            "ZERO-17": {17: 0},
+            "NORMAL-18-LOW": {18: 1200},
+            "NORMAL-19-HIGH": {19: 2500},
+            "DRY-19": {19: 2501},
+            "DRY-18": {18: 4095},
+            "NO-NODES": None,
+        }
+        for label, channels in rows.items():
+            make_reading(label, channels)
+        # Node tidak valid/offline/di luar channel 17–19 tidak boleh memenuhi kondisi.
+        make_reading("OFFLINE-DRY", raw_payload={"soil": {"nodes": [{"address": 19, "online": False, "adc": 3000}]}})
+        make_reading("INVALID", raw_payload={"soil": {"nodes": [
+            {"address": 17, "adc": "3000"}, {"address": 18, "adc": -1}, {"address": 19, "adc": True},
+        ]}})
+        make_reading("OTHER-ADDR", raw_payload={"soil": {"nodes": [{"address": 20, "adc": 3000}, {"address": 1, "adc": 100}]}})
+        make_reading("SHUFFLED", raw_payload={"soil": {"nodes": [
+            {"address": 1, "adc": 9}, {"address": 99}, {"address": 19, "online": True, "adc": 2600},
+            {"address": 17, "adc": 100},
+        ]}})
+        make_reading("NO-ONLINE-KEY", raw_payload={"soil": {"nodes": [{"address": 18, "adc": 1800, "online": None}]}})
+        make_reading("LEGACY", soil_adc=3000, raw_payload={})
+        make_reading("BROKEN", raw_payload={"soil": {"nodes": "invalid"}})
+
+    def test_status_filter_matches_any_of_three_channels(self):
+        self.make_status_matrix()
+        expected = {
+            "Basah": {"MIX", "WET-17", "ZERO-17", "SHUFFLED"},
+            "Normal": {"MIX", "NORMAL-18-LOW", "NORMAL-19-HIGH", "NO-ONLINE-KEY"},
+            "Kering": {"MIX", "DRY-19", "DRY-18", "SHUFFLED"},
+        }
+        total = Telemetry.objects.count()
+        for raw_status, status in (("Basah", "Basah"), ("normal", "Normal"), (" KERING ", "Kering"),
+                                   ("all", "all"), ("", "all"), ("unknown", "all")):
+            with self.subTest(status=raw_status):
+                query = {"status": raw_status, "page": "1"}
+                payload = self.client.get("/sensor/data/", query).json()
+                ids = {row["device_id"] for row in all_history(self.client, query)}
+                if status == "all":
+                    self.assertEqual(payload["total_count"], total)
+                else:
+                    self.assertEqual(ids, expected[status])
+                    # Filter SQL identik dengan klasifikasi per channel yang ditampilkan.
+                    shown = {
+                        row["device_id"] for row in all_history(self.client, {})
+                        if status in [c["status"] for c in row["soil_channels"]]
+                    }
+                    self.assertEqual(ids, shown)
                 self.assertEqual(payload["pagination"]["active_status"], status)
-                self.assertEqual(payload["pagination"]["total_items"], len(values))
+                self.assertEqual(payload["total_count"], len(ids) if status != "all" else total)
                 page = self.client.get("/sensor/", query)
                 self.assertEqual(page.context["sensor_history"], payload["sensor_history"])
                 self.assertEqual(page.context["pagination"], payload["pagination"])
-                self.assertContains(page, 'id="history-filters"')
-                self.assertContains(page, 'id="history-pagination-data"')
+                self.assertEqual(page.context["total_count"], payload["total_count"])
+
+    def test_date_range_is_inclusive_in_wib_and_invalid_dates_are_ignored(self):
+        for label, moment in (
+            ("BEFORE", datetime(2026, 11, 30, 23, 59, 59, tzinfo=WIB)),
+            ("START", datetime(2026, 12, 1, 0, 0, tzinfo=WIB)),
+            ("MIDDLE", datetime(2026, 12, 5, 12, 0, tzinfo=WIB)),
+            ("END", datetime(2026, 12, 10, 23, 59, 59, 999999, tzinfo=WIB)),
+            ("AFTER", datetime(2026, 12, 11, 0, 0, tzinfo=WIB)),
+        ):
+            make_reading(label, {17: 1500}, moment)
+        cases = (
+            ({"start_date": "2026-12-01"}, ["AFTER", "END", "MIDDLE", "START"], ("2026-12-01", "")),
+            ({"end_date": "2026-12-10"}, ["END", "MIDDLE", "START", "BEFORE"], ("", "2026-12-10")),
+            ({"start_date": "2026-12-01", "end_date": "2026-12-10"}, ["END", "MIDDLE", "START"],
+             ("2026-12-01", "2026-12-10")),
+            ({"start_date": "2026-12-05", "end_date": "2026-12-05"}, ["MIDDLE"], ("2026-12-05", "2026-12-05")),
+            ({"start_date": "2026-12-10", "end_date": "2026-12-01"}, [], ("2026-12-10", "2026-12-01")),
+        )
+        everything = ["AFTER", "END", "MIDDLE", "START", "BEFORE"]
+        for bad in ("abc", "2026-13-01", "2026-02-30", "2026/12/01", "20261201", "2026-12-1", " ", "0000-01-01"):
+            cases += (({"start_date": bad, "end_date": bad}, everything, ("", "")),)
+        cases += (({"start_date": "0001-01-01", "end_date": "9999-12-31"}, everything, ("0001-01-01", "9999-12-31")),)
+        for query, expected, normalized in cases:
+            with self.subTest(query=query):
+                response = self.client.get("/sensor/data/", query)
+                self.assertEqual(response.status_code, 200)
+                payload = response.json()
+                self.assertEqual([row["device_id"] for row in payload["sensor_history"]], expected)
+                self.assertEqual(payload["total_count"], len(expected))
+                self.assertEqual((payload["filters"]["start_date"], payload["filters"]["end_date"]), normalized)
+                self.assertEqual((payload["pagination"]["start_date"], payload["pagination"]["end_date"]), normalized)
+                page = self.client.get("/sensor/", query)
+                self.assertEqual(page.status_code, 200)
+                self.assertEqual(page.context["total_count"], len(expected))
+                self.assertEqual(self.client.get("/sensor/export-csv/", query).status_code, 200)
+                if not expected:
+                    self.assertContains(page, "Tidak ada data pembacaan sensor yang sesuai dengan filter saat ini.")
+                    self.assertContains(page, "Menampilkan 0 dari 0 pembacaan")
+
+    def test_filter_bar_is_compact_and_reflects_active_filters(self):
+        page = self.client.get("/sensor/", {"status": "kering", "start_date": "2026-12-01", "end_date": "bad"})
+        html = page.content.decode()
+        self.assertContains(page, 'id="history-filter-form"')
+        self.assertContains(page, '<option value="all">Semua Kondisi</option>', html=True)
+        for value in ("Basah", "Normal"):
+            self.assertContains(page, f'<option value="{value}">{value}</option>', html=True)
+        self.assertContains(page, '<option value="Kering" selected>Kering</option>', html=True)
+        self.assertContains(page, 'name="start_date" value="2026-12-01"')
+        self.assertContains(page, 'name="end_date" value=""')
+        self.assertContains(page, "Dari Tanggal")
+        self.assertContains(page, "Sampai Tanggal")
+        self.assertContains(page, "Terapkan Filter")
+        self.assertContains(page, 'id="filter-reset" href="/sensor/"')
+        self.assertContains(page, 'href="/sensor/export-csv/?status=Kering&amp;start_date=2026-12-01"')
+        self.assertContains(page, 'id="history-pagination-data"')
+        # Tidak ada dropdown perangkat/channel maupun tombol filter lama.
+        for removed in ('name="device"', 'name="channel"', 'id="history-filters"'):
+            self.assertNotIn(removed, html)
+        # Perlindungan polling tetap ada.
+        for guard in ("navigationDelay = 300", "requestTimeout = 8000", "refreshInterval = 5000",
+                      "AbortController", "latestRequestId"):
+            self.assertIn(guard, html)
+        self.assertEqual(page.context["filters"], {"status": "Kering", "start_date": "2026-12-01", "end_date": ""})
 
     def test_filter_applies_before_pagination_across_all_history(self):
-        dry_ids = [self.reading(soil_adc=2700).pk for _ in range(14)]
+        dry_ids = [self.reading({17: 800, 19: 2700}).pk for _ in range(14)]
         for _ in range(23):
-            self.reading(soil_adc=800)
+            self.reading({17: 800, 18: 1500})
         baseline_devices = self.client.get("/sensor/data/").json()["devices"]
-        query = {"status": "kering", "page": 2}
+        query = {"status": "Kering", "page": 2}
         response = self.client.get("/sensor/data/", query).json()
-        self.assertEqual(response["pagination"]["total_items"], 14)
+        self.assertEqual(response["total_count"], 14)
         self.assertEqual(response["pagination"]["current_page"], 2)
         self.assertEqual(response["pagination"]["total_pages"], 2)
+        self.assertEqual((response["pagination"]["start_index"], response["pagination"]["end_index"]), (11, 14))
         self.assertEqual([r["id"] for r in response["sensor_history"]], list(reversed(dry_ids[:4])))
         self.assertEqual(response["devices"], baseline_devices)
-        self.reading(soil_adc=2800)
+        self.reading({18: 2800})
         polled = self.client.get("/sensor/data/", query).json()
         self.assertEqual(polled["pagination"]["current_page"], 2)
-        self.assertEqual(polled["pagination"]["active_status"], "kering")
-        self.assertEqual(polled["pagination"]["total_items"], 15)
+        self.assertEqual(polled["pagination"]["active_status"], "Kering")
+        self.assertEqual(polled["total_count"], 15)
         self.assertEqual(len(polled["sensor_history"]), 5)
 
     def test_invalid_pages_status_and_empty_results_are_safe(self):
         for _ in range(11):
-            self.reading(soil_adc=1500)
+            self.reading({17: 1500})
         for page_number, expected in (("bad", 1), ("", 1), ("99999", 2), ("0", 2), ("-1", 2)):
             payload = self.client.get("/sensor/data/", {"status": "unknown", "page": page_number}).json()
             self.assertEqual(payload["pagination"]["current_page"], expected)
             self.assertEqual(payload["pagination"]["active_status"], "all")
         payload = self.client.get("/sensor/data/?status=basah&page=99").json()
         self.assertEqual(payload["sensor_history"], [])
+        self.assertEqual(payload["total_count"], 0)
         self.assertEqual(payload["pagination"], {
             "current_page": 1, "total_pages": 1, "total_items": 0,
+            "start_index": 0, "end_index": 0,
             "has_previous": False, "has_next": False,
-            "previous_page_number": None, "next_page_number": None, "active_status": "basah",
+            "previous_page_number": None, "next_page_number": None,
+            "active_status": "Basah", "start_date": "", "end_date": "",
         })
 
     def test_equal_timestamps_have_stable_id_order(self):
-        ids = [self.reading(soil_adc=1500).pk for _ in range(12)]
+        ids = [self.reading({18: 1500}).pk for _ in range(12)]
         Telemetry.objects.filter(pk__in=ids).update(
             received_at=datetime(2026, 11, 25, tzinfo=datetime_timezone.utc),
         )
-        first = self.client.get("/sensor/data/?status=normal&page=1").json()
-        second = self.client.get("/sensor/data/?status=normal&page=2").json()
+        first = self.client.get("/sensor/data/?status=Normal&page=1").json()
+        second = self.client.get("/sensor/data/?status=Normal&page=2").json()
         self.assertEqual(
             [row["id"] for row in first["sensor_history"] + second["sensor_history"]],
             list(reversed(ids)),
         )
 
     def test_out_of_range_pages_keep_filters_in_html_and_json(self):
-        for _ in range(12):
-            self.reading(soil_adc=2700)
+        dry = [self.reading({18: 2700}).pk for _ in range(12)]
         for _ in range(15):
-            self.reading(soil_adc=800)
+            self.reading({18: 800})
         for page, expected in (("999", 2), ("-1", 2), ("abc", 1), ("", 1)):
             with self.subTest(page=page):
                 query = {"status": "KERING", "page": page}
                 payload = self.client.get("/sensor/data/", query).json()
                 html = self.client.get("/sensor/", query)
                 self.assertEqual(payload["pagination"]["current_page"], expected)
-                self.assertEqual(payload["pagination"]["active_status"], "kering")
+                self.assertEqual(payload["pagination"]["active_status"], "Kering")
                 self.assertEqual(payload["pagination"], html.context["pagination"])
                 self.assertEqual(payload["sensor_history"], html.context["sensor_history"])
-                self.assertTrue(all(row["status_tanah"] == "Kering" for row in payload["sensor_history"]))
+                self.assertTrue(all(row["soil_channels"][1]["status"] == "Kering" for row in payload["sensor_history"]))
         # Halaman menyusut saat polling: gunakan halaman tersedia, filter tetap.
-        Telemetry.objects.filter(soil_adc=2700).delete()
+        Telemetry.objects.filter(pk__in=dry).delete()
         query = {"status": "kering", "page": "999"}
         payload = self.client.get("/sensor/data/", query).json()
         self.assertEqual(payload["pagination"]["current_page"], 1)
-        self.assertEqual(payload["pagination"]["active_status"], "kering")
+        self.assertEqual(payload["pagination"]["active_status"], "Kering")
         self.assertEqual(payload["sensor_history"], [])
         self.assertEqual(payload["pagination"], self.client.get("/sensor/", query).context["pagination"])
 
@@ -293,14 +436,14 @@ class WateringAlertTests(AdminTestCase):
         device = Device.objects.create(device_id="ALERT-FILTER", status_koneksi="online")
         DataSoil.objects.create(device=device, address=18, adc=2700)
         for _ in range(11):
-            Telemetry.objects.create(device_id=device.pk, soil_adc=800)
+            make_reading(device.pk, {17: 800})
         payload = self.assert_alerts([
             {"device_id": device.pk, "channel": 18, "adc": 2700, "status": "Kering"},
         ], {"status": "basah", "page": 2})
         self.assertEqual(payload["pagination"]["current_page"], 2)
-        self.assertEqual(payload["pagination"]["active_status"], "basah")
+        self.assertEqual(payload["pagination"]["active_status"], "Basah")
         self.assertEqual(len(payload["sensor_history"]), 1)
-        self.assertEqual(payload["sensor_history"][0]["status_tanah"], "Basah")
+        self.assertEqual(payload["sensor_history"][0]["soil_channels"][0]["status"], "Basah")
 
 
 class DeviceCrudTests(AdminTestCase):
@@ -1089,22 +1232,54 @@ class ExcelExportTests(AdminTestCase):
         self.assertEqual(DataSoil.objects.get().adc, 999)
 
     def test_sensor_export_filter_matches_ui_and_ignores_pagination(self):
-        for value in (None, -1, 0, 1199, 1200, 2500, 2501):
-            Telemetry.objects.create(device_id=f"ADC-{value}", soil_adc=value)
+        for value in (0, 1199, 1200, 2500, 2501):
+            make_reading(f"ADC-{value}", {19: value})
+        make_reading("NO-SOIL")
         for number in range(12):
-            Telemetry.objects.create(device_id=f"DRY-{number}", soil_adc=2700)
-        for status in ("all", "basah", "normal", "kering", " KERING ", "unknown"):
-            query = {"status": status, "page": "999"}
-            rows = self.download("/sensor/export-csv/", query)
-            self.assertIn("Filter status riwayat:", self.sheet["A2"].value)
-            json_data = self.client.get("/sensor/data/", query).json()
-            self.assertEqual(len(rows) - 1, json_data["pagination"]["total_items"])
-            expected = []
-            for page in range(1, json_data["pagination"]["total_pages"] + 1):
-                data = self.client.get("/sensor/data/", {"status": status, "page": page}).json()
-                expected.extend(row["device_id"] for row in data["sensor_history"])
-            self.assertEqual([row[2] for row in rows[1:]], expected)
+            make_reading(f"DRY-{number}", {17: 500, 18: 2700})
+        for status, label in (("all", "Semua Kondisi"), ("basah", "Basah"), ("Normal", "Normal"),
+                              ("kering", "Kering"), (" KERING ", "Kering"), ("unknown", "Semua Kondisi")):
+            with self.subTest(status=status):
+                query = {"status": status, "page": "999"}
+                rows = self.download("/sensor/export-csv/", query)
+                self.assertIn(f"Filter: Kondisi={label} | Tanggal=Semua Tanggal", self.sheet["A2"].value)
+                json_data = self.client.get("/sensor/data/", query).json()
+                html = self.client.get("/sensor/", query)
+                self.assertEqual(len(rows) - 1, json_data["total_count"])
+                self.assertEqual(html.context["total_count"], json_data["total_count"])
+                self.assertIn(f"Total {json_data['total_count']} pembacaan", self.sheet["A2"].value)
+                expected = [row["device_id"] for row in all_history(self.client, {"status": status})]
+                self.assertEqual([row[2] for row in rows[1:]], expected)
         self.assertEqual(len(self.download("/sensor/export-csv/", {"status": "kering", "page": "abc"})), 14)
+
+    def test_sensor_export_status_and_date_range_match_table_and_json(self):
+        for label, channels, moment in (
+            ("DRY-BEFORE", {17: 3000}, datetime(2026, 11, 30, 23, 59, tzinfo=WIB)),
+            ("DRY-FIRST", {18: 2600}, datetime(2026, 12, 1, 0, 0, tzinfo=WIB)),
+            ("WET-INSIDE", {17: 100}, datetime(2026, 12, 4, 8, 0, tzinfo=WIB)),
+            ("DRY-LAST", {17: 100, 19: 2501}, datetime(2026, 12, 10, 23, 59, 59, tzinfo=WIB)),
+            ("DRY-AFTER", {19: 4000}, datetime(2026, 12, 11, 0, 0, tzinfo=WIB)),
+        ):
+            make_reading(label, channels, moment)
+        query = {"status": "Kering", "start_date": "2026-12-01", "end_date": "2026-12-10"}
+        rows = self.download("/sensor/export-csv/", query, filename="rekap_data_sensor")
+        self.assertIn("Filter: Kondisi=Kering | Tanggal=2026-12-01 s.d. 2026-12-10", self.sheet["A2"].value)
+        self.assertEqual([row[2] for row in rows[1:]], ["DRY-LAST", "DRY-FIRST"])
+        self.assertEqual(rows[1][1], datetime(2026, 12, 10, 23, 59, 59))
+        self.assertEqual(rows[1][5:], [100, "Basah", "-", "-", 2501, "Kering"])
+        json_data = self.client.get("/sensor/data/", query).json()
+        html = self.client.get("/sensor/", query)
+        self.assertEqual(json_data["total_count"], 2)
+        self.assertEqual(html.context["total_count"], 2)
+        self.assertEqual([row["device_id"] for row in json_data["sensor_history"]], ["DRY-LAST", "DRY-FIRST"])
+        self.assertEqual(html.context["sensor_history"], json_data["sensor_history"])
+        self.assertContains(html, "Menampilkan 1–2 dari 2 pembacaan")
+        self.assertContains(html, 'href="/sensor/export-csv/?status=Kering&amp;start_date=2026-12-01&amp;end_date=2026-12-10"')
+        # Sebagian rentang & tanggal tidak valid tercermin di ringkasan.
+        self.download("/sensor/export-csv/", {"start_date": "2026-12-05"})
+        self.assertIn("Filter: Kondisi=Semua Kondisi | Tanggal=sejak 2026-12-05", self.sheet["A2"].value)
+        self.download("/sensor/export-csv/", {"end_date": "2026-12-05", "start_date": "invalid"})
+        self.assertIn("Tanggal=s.d. 2026-12-05", self.sheet["A2"].value)
 
     def test_missing_invalid_and_offline_channel_history_is_blank(self):
         for payload in ({}, [], "invalid", {"soil": []}, {"soil": {"nodes": "invalid"}},
@@ -1126,7 +1301,7 @@ class ExcelExportTests(AdminTestCase):
         self.assertContains(self.client.get("/sensor/pot/"), 'href="/sensor/pot/export-csv/"')
         self.assertContains(self.client.get("/sensor/pot/POT-1/"), 'href="/sensor/pot/POT-1/export-csv/"')
         self.assertContains(self.client.get("/sensor/", {"status": "KERING", "page": 2}),
-                            'href="/sensor/export-csv/?status=kering"')
+                            'href="/sensor/export-csv/?status=Kering"')
 
 
 class ExcelSqliteConcurrencyTests(SimpleTestCase):
@@ -1211,7 +1386,8 @@ class WorkerHistoryIntegrationTests(TransactionTestCase):
         self.assertEqual(DataWeather.objects.count(), 1)
         self.assertEqual(DataSoil.objects.count(), 1)
         self.assertEqual(DataSoil.objects.get().adc, 386)
-        self.assertEqual(Telemetry.objects.count(), 2)
+        # Dua pesan pada jam yang sama -> satu baris riwayat (hourly upsert).
+        self.assertEqual(Telemetry.objects.count(), 1)
         payload["soil"]["nodes"][1]["adc"] = 2501
         deliver("telemetry", json.dumps(payload).encode())
         self.assertEqual(DataSoil.objects.get().adc, 2501)
@@ -1219,4 +1395,150 @@ class WorkerHistoryIntegrationTests(TransactionTestCase):
         deliver("status", b"offline")
         self.assertEqual(Device.objects.get(pk="TEST-WORKER").status_koneksi, "offline")
         deliver("config", b"ignored")
-        self.assertEqual(Telemetry.objects.count(), 3)
+        self.assertEqual(Telemetry.objects.count(), 1)
+
+
+class HourlyTelemetryStorageTests(AdminTestCase):
+    """Riwayat Telemetry: 1 baris per jam WIB per perangkat, maksimal 24 baris."""
+
+    DEVICE = "HOURLY-DEVICE"
+
+    @staticmethod
+    def payload(device_id, temp, rh, ch17, ch18, ch19, **extra):
+        return {
+            "device_id": device_id, "pump": False, "valve": False, "state": "idle", "status": "ok",
+            "weather": {"nodes": [{"address": 1, "online": True, "temp": temp, "rh": rh, "lux": 10}]},
+            "soil": {"nodes": [
+                {"address": 17, "online": True, "adc": ch17},
+                {"address": 18, "online": True, "adc": ch18},
+                {"address": 19, "online": True, "adc": ch19},
+            ]},
+            **extra,
+        }
+
+    def save(self, moment, temp=25.0, rh=60.0, ch17=1500, ch18=1500, ch19=1500, device_id=None):
+        from mqtt_receiver.mqtt_client import save_telemetry
+
+        device_id = device_id or self.DEVICE
+        return save_telemetry(self.payload(device_id, temp, rh, ch17, ch18, ch19), waktu=moment)
+
+    def rows(self, device_id=None):
+        return list(Telemetry.objects.filter(device_id=device_id or self.DEVICE).order_by("received_at"))
+
+    def test_same_hour_updates_single_row_with_latest_values(self):
+        first = self.save(datetime(2026, 12, 14, 10, 0, tzinfo=WIB), temp=24.0, ch17=800)
+        self.save(datetime(2026, 12, 14, 10, 30, tzinfo=WIB), temp=26.0, ch18=2000)
+        last = self.save(datetime(2026, 12, 14, 10, 59, 59, 999999, tzinfo=WIB),
+                         temp=28.5, rh=71.0, ch17=900, ch18=1300, ch19=2600)
+        rows = self.rows()
+        self.assertEqual(len(rows), 1)
+        row = rows[0]
+        self.assertEqual(row.pk, first.pk)
+        self.assertEqual(last.pk, first.pk)
+        self.assertEqual(row.received_at, datetime(2026, 12, 14, 10, 59, 59, 999999, tzinfo=WIB))
+        self.assertEqual((row.temperature, row.air_humidity, row.soil_adc), (28.5, 71.0, 900))
+        self.assertEqual(
+            {node["address"]: node["adc"] for node in row.raw_payload["soil"]["nodes"]},
+            {17: 900, 18: 1300, 19: 2600},
+        )
+
+    def test_hour_boundaries_use_wib_and_create_separate_rows(self):
+        self.save(datetime(2026, 12, 14, 10, 59, 59, tzinfo=WIB), ch17=100)
+        self.save(datetime(2026, 12, 14, 11, 0, tzinfo=WIB), ch17=200)
+        # 04:30 UTC = 11:30 WIB -> slot jam yang sama dengan 11:00 WIB.
+        self.save(datetime(2026, 12, 14, 4, 30, tzinfo=datetime_timezone.utc), ch17=300)
+        # Tengah malam WIB adalah jam baru walau di UTC masih tanggal sebelumnya.
+        self.save(datetime(2026, 12, 15, 0, 5, tzinfo=WIB), ch17=400)
+        rows = self.rows()
+        self.assertEqual(
+            [(timezone.localtime(row.received_at, WIB).strftime("%Y-%m-%d %H:%M"), row.soil_adc) for row in rows],
+            [("2026-12-14 10:59", 100), ("2026-12-14 11:30", 300), ("2026-12-15 00:05", 400)],
+        )
+
+    def test_extra_rows_in_same_hour_are_cleaned_up(self):
+        moment = datetime(2026, 12, 14, 9, 0, tzinfo=WIB)
+        for minute in (1, 2, 3):
+            make_reading(self.DEVICE, {17: 1000 + minute}, moment.replace(minute=minute))
+        make_reading(self.DEVICE, {17: 1}, moment - timedelta(hours=1))
+        saved = self.save(moment.replace(minute=45), ch17=2222)
+        rows = self.rows()
+        self.assertEqual(len(rows), 2)
+        self.assertEqual(rows[-1].pk, saved.pk)
+        self.assertEqual(rows[-1].soil_adc, 2222)
+        self.assertEqual(rows[0].soil_adc, 386)  # jam sebelumnya tidak tersentuh
+
+    def test_rolling_window_keeps_24_newest_hours_per_device(self):
+        start = datetime(2026, 12, 1, 0, 15, tzinfo=WIB)
+        other = self.save(start, device_id="OTHER-DEVICE")
+        for hour in range(26):
+            self.save(start + timedelta(hours=hour), ch19=hour)
+            rows = self.rows()
+            with self.subTest(hour=hour + 1):
+                self.assertEqual(len(rows), min(hour + 1, 24))
+                self.assertEqual(rows[-1].raw_payload["soil"]["nodes"][2]["adc"], hour)
+        rows = self.rows()
+        # Jam ke-25 dan ke-26 menggeser dua jam paling lama (jam 0 dan 1).
+        self.assertEqual([row.raw_payload["soil"]["nodes"][2]["adc"] for row in rows], list(range(2, 26)))
+        self.assertEqual(rows[0].received_at, start + timedelta(hours=2))
+        slots = {timezone.localtime(row.received_at, WIB).replace(minute=0) for row in rows}
+        self.assertEqual(len(slots), 24)
+        # Perangkat lain tidak ikut terpangkas.
+        self.assertEqual([row.pk for row in self.rows("OTHER-DEVICE")], [other.pk])
+        # Pembaruan di jam terbaru tidak menambah baris.
+        self.save(start + timedelta(hours=25, minutes=30), ch19=999)
+        self.assertEqual(len(self.rows()), 24)
+        self.assertEqual(self.rows()[-1].raw_payload["soil"]["nodes"][2]["adc"], 999)
+
+    def test_legacy_per_second_history_is_compacted_on_next_save(self):
+        start = datetime(2026, 11, 1, 0, 0, tzinfo=WIB)
+        legacy = []
+        for hour in range(30):
+            for second in (5, 20, 40):
+                legacy.append(make_reading(self.DEVICE, {17: hour * 100 + second},
+                                           start + timedelta(hours=hour, seconds=second)))
+        self.save(start + timedelta(hours=30))
+        rows = self.rows()
+        self.assertEqual(len(rows), 24)
+        slots = [timezone.localtime(row.received_at, WIB).replace(minute=0, second=0) for row in rows]
+        self.assertEqual(len(set(slots)), 24)
+        # Tiap jam lama mempertahankan pembacaan terakhirnya (detik ke-40).
+        self.assertEqual(rows[0].raw_payload["soil"]["nodes"][0]["adc"], 7 * 100 + 40)
+
+    def test_admin_pages_json_export_and_alert_work_with_24_hourly_rows(self):
+        from mqtt_worker import process_telemetry
+
+        start = datetime(2026, 12, 1, 8, 0, tzinfo=WIB)
+        for hour in range(26):
+            dry = 2600 if hour % 2 else 900
+            self.save(start + timedelta(hours=hour), ch17=dry, ch18=1500, ch19=300)
+        # Pesan terbaru lewat worker: memperbarui snapshot -> banner penyiraman.
+        process_telemetry(self.DEVICE, self.payload(self.DEVICE, 27.0, 65.0, 3000, 1500, 300))
+        self.assertEqual(len(self.rows()), 24)
+
+        payload = self.client.get("/sensor/data/").json()
+        self.assertEqual(payload["total_count"], 24)
+        self.assertEqual(payload["pagination"]["total_pages"], 3)
+        self.assertTrue(payload["needs_watering"])
+        self.assertEqual(payload["watering_alerts"][0]["channel"], 17)
+        self.assertEqual(payload["sensor_history"][0]["soil_channels"][0]["status"], "Kering")
+
+        page = self.client.get("/sensor/")
+        self.assertEqual(page.status_code, 200)
+        self.assertEqual(page.context["total_count"], 24)
+        self.assertContains(page, "Menampilkan 1–10 dari 24 pembacaan")
+        self.assertContains(page, "Channel 17 (ADC: 3000)")
+
+        response = self.client.get("/sensor/export-csv/")
+        self.assertEqual(response.status_code, 200)
+        sheet = load_workbook(io.BytesIO(response.content)).active
+        self.assertEqual(sheet.max_row, 4 + 24)
+
+        for status in ("Kering", "Basah", "Normal"):
+            with self.subTest(status=status):
+                data = self.client.get("/sensor/data/", {"status": status}).json()
+                workbook = load_workbook(io.BytesIO(self.client.get("/sensor/export-csv/", {"status": status}).content))
+                self.assertEqual(workbook.active.max_row - 4, data["total_count"])
+                self.assertEqual(self.client.get("/sensor/", {"status": status}).context["total_count"],
+                                 data["total_count"])
+        # Basah & Normal ada di setiap jam (ch19=300, ch18=1500).
+        self.assertEqual(self.client.get("/sensor/data/", {"status": "Basah"}).json()["total_count"], 24)

@@ -109,21 +109,44 @@
         </section>
         <section class="card table-card mt-4" aria-labelledby="sensor-history-title">
           <div class="card-header bg-white border-0 rounded-top-4 px-4 pt-4 pb-3">
-            <h2 id="sensor-history-title" class="h5 fw-bold mb-1">Riwayat Pembacaan Sensor</h2>
-            <a id="sensor-export-csv" href="{% url 'administrasi:export_sensor_csv' %}?status={{ pagination.active_status|urlencode }}" data-export-url="{% url 'administrasi:export_sensor_csv' %}" class="btn btn-sm btn-outline-success my-2">Export Excel</a>
-            <p class="small text-secondary">Export mencakup semua halaman sesuai filter status riwayat, dengan waktu WIB. Kolom channel bertanda - jika pembacaan historisnya tidak tersedia.</p>
-            <p class="small text-secondary mb-3">10 pembacaan per halaman, terbaru di atas. Hanya ADC valid. Waktu penerimaan (WIB); pot mengikuti pemasangan saat ini.</p>
-            <div id="history-filters" class="d-flex flex-wrap gap-2" role="group" aria-label="Filter status tanah">
-              {% for value, label in history_filters %}
-              <button type="button" data-status="{{ value }}" class="btn btn-sm rounded-pill {% if pagination.active_status == value %}btn-success{% else %}btn-outline-success{% endif %}" aria-pressed="{% if pagination.active_status == value %}true{% else %}false{% endif %}">{{ label }}</button>
-              {% endfor %}
+            <div class="d-flex flex-wrap justify-content-between align-items-start gap-2 mb-2">
+              <div>
+                <h2 id="sensor-history-title" class="h5 fw-bold mb-1">Riwayat Pembacaan Sensor</h2>
+                <p class="small text-secondary mb-0">10 pembacaan per halaman, terbaru di atas. Waktu penerimaan (WIB); pot mengikuti pemasangan saat ini.</p>
+              </div>
+              <a id="sensor-export-csv" href="{% url 'administrasi:export_sensor_csv' %}{% if filter_query %}?{{ filter_query }}{% endif %}" data-export-url="{% url 'administrasi:export_sensor_csv' %}" class="btn btn-sm btn-outline-success"><i class="bi bi-file-earmark-excel me-1" aria-hidden="true"></i>Export Excel</a>
             </div>
+            <!-- Form GET tetap berfungsi tanpa JavaScript; JS mengambil alih agar tanpa reload. -->
+            <form id="history-filter-form" class="row g-2 align-items-end mt-1" method="get" action="{% url 'administrasi:kelola_sensor' %}" aria-label="Filter riwayat pembacaan sensor">
+              <div class="col-sm-6 col-lg-3">
+                <label for="filter-status" class="form-label small fw-semibold mb-1">Kondisi Tanah</label>
+                <select id="filter-status" name="status" class="form-select form-select-sm">
+                  {% for value, label in status_filter_choices %}
+                  <option value="{{ value }}"{% if filters.status == value %} selected{% endif %}>{{ label }}</option>
+                  {% endfor %}
+                </select>
+              </div>
+              <div class="col-sm-6 col-lg-3">
+                <label for="filter-start-date" class="form-label small fw-semibold mb-1">Dari Tanggal</label>
+                <input id="filter-start-date" type="date" name="start_date" value="{{ filters.start_date }}" class="form-control form-control-sm">
+              </div>
+              <div class="col-sm-6 col-lg-3">
+                <label for="filter-end-date" class="form-label small fw-semibold mb-1">Sampai Tanggal</label>
+                <input id="filter-end-date" type="date" name="end_date" value="{{ filters.end_date }}" class="form-control form-control-sm">
+              </div>
+              <div class="col-sm-6 col-lg-3 d-flex gap-2">
+                <button id="filter-apply" type="submit" class="btn btn-sm btn-success flex-grow-1"><i class="bi bi-funnel me-1" aria-hidden="true"></i>Terapkan Filter</button>
+                <a id="filter-reset" href="{% url 'administrasi:kelola_sensor' %}" class="btn btn-sm btn-outline-secondary">Reset</a>
+              </div>
+            </form>
+            <p class="small text-secondary mt-2 mb-0">Kondisi tanah cocok bila minimal salah satu channel 17, 18, atau 19 memenuhi ambang (Basah &lt; 1200, Normal 1200–2500, Kering &gt; 2500). Export Excel memakai filter yang sama untuk semua halaman.</p>
+            <p id="history-count" class="fw-semibold small mt-3 mb-0" role="status" aria-live="polite">{% if total_count %}Menampilkan {{ pagination.start_index }}–{{ pagination.end_index }} dari {{ total_count }} pembacaan{% else %}Menampilkan 0 dari 0 pembacaan{% endif %}</p>
           </div>
           <div class="table-responsive">
             <table class="table table-hover sensor-table mb-0">
               <thead class="table-light"><tr>
                 <th>Waktu</th><th>Perangkat / Pot</th><th>Suhu (°C)</th>
-                <th>Kelembapan Udara (%)</th><th>Sensor Tanah (ADC)</th><th>Status Tanah</th>
+                <th>Kelembapan Udara (%)</th><th>ADC Tanah / Kondisi per Channel</th>
               </tr></thead>
               <tbody id="sensor-history-body">
                 {% for item in sensor_history %}
@@ -132,15 +155,14 @@
                   <td>{{ item.device_id }}{% if item.pots %}<small class="d-block text-secondary">{{ item.pots|join:", " }}</small>{% endif %}</td>
                   <td>{{ item.temp|floatformat:1|default:"—" }}</td>
                   <td>{{ item.rh|floatformat:1|default:"—" }}</td>
-                  <td>{{ item.adc|default_if_none:"—" }}</td>
-                  <td>{% include "administrasi/_status_tanah.html" with status=item.status_tanah %}</td>
+                  <td>{% for soil in item.soil_channels %}<span class="soil-chip soil-status-badge {{ soil.badge_class }}">{{ soil.channel }}: {{ soil.adc|default_if_none:"—" }}{% if soil.status %} ({{ soil.status }}){% endif %}</span>{% endfor %}</td>
                 </tr>
-                {% empty %}<tr><td colspan="6" class="text-center text-secondary py-4">Belum ada riwayat pembacaan sensor.</td></tr>{% endfor %}
+                {% empty %}<tr><td colspan="5" class="text-center text-secondary py-4">Tidak ada data pembacaan sensor yang sesuai dengan filter saat ini.</td></tr>{% endfor %}
               </tbody>
             </table>
           </div>
           <div class="card-footer bg-white border-0 rounded-bottom-4 px-4 py-3 d-flex flex-wrap justify-content-between align-items-center gap-2">
-            <span id="history-page-info" class="small text-secondary" role="status" aria-live="polite">Menampilkan halaman {{ pagination.current_page }} dari {{ pagination.total_pages }} (Total {{ pagination.total_items }} data)</span>
+            <span id="history-page-info" class="small text-secondary">Halaman {{ pagination.current_page }} dari {{ pagination.total_pages }}</span>
             <nav class="d-flex gap-2" aria-label="Navigasi halaman riwayat sensor">
               <button id="history-prev" type="button" class="btn btn-sm btn-outline-success" {% if not pagination.has_previous %}disabled{% endif %}>Sebelumnya</button>
               <button id="history-next" type="button" class="btn btn-sm btn-outline-success" {% if not pagination.has_next %}disabled{% endif %}>Berikutnya</button>
@@ -166,11 +188,23 @@
       const requestTimeout = 8000;
       const navigationDelay = 300;
       const historyBody = document.getElementById("sensor-history-body");
-      const filterButtons = document.querySelectorAll("#history-filters button");
+      const historyCount = document.getElementById("history-count");
+      const filterForm = document.getElementById("history-filter-form");
+      const statusSelect = document.getElementById("filter-status");
+      const startDateInput = document.getElementById("filter-start-date");
+      const endDateInput = document.getElementById("filter-end-date");
+      const resetLink = document.getElementById("filter-reset");
       const previousButton = document.getElementById("history-prev");
       const nextButton = document.getElementById("history-next");
+      const emptyHistoryMessage = "Tidak ada data pembacaan sensor yang sesuai dengan filter saat ini.";
+      const defaultFilters = { status: "all", start_date: "", end_date: "" };
       let pagination = JSON.parse(document.getElementById("history-pagination-data").textContent);
-      let currentStatus = pagination.active_status;
+      const filtersFromPagination = (data) => ({
+        status: data.active_status || "all",
+        start_date: data.start_date || "",
+        end_date: data.end_date || ""
+      });
+      let currentFilters = filtersFromPagination(pagination);
       let currentPage = pagination.current_page;
       let refreshTimer = null;
       let navigationTimer = null;
@@ -178,32 +212,55 @@
       let activeRequest = null;
       let latestRequestId = 0;
 
+      // Tulis filter aktif ke query string; nilai kosong dihapus agar URL ringkas.
+      const applyFilterParams = (params) => {
+        params.set("status", currentFilters.status);
+        ["start_date", "end_date"].forEach((key) => {
+          if (currentFilters[key]) params.set(key, currentFilters[key]);
+          else params.delete(key);
+        });
+      };
+
       const syncQueryString = () => {
         const url = new URL(window.location.href);
-        url.searchParams.set("status", currentStatus);
+        applyFilterParams(url.searchParams);
         url.searchParams.set("page", String(currentPage));
         window.history.replaceState(window.history.state, "", url);
+        // Export memakai filter yang sama dengan tabel, tanpa paginasi.
         const exportUrl = new URL(exportLink.dataset.exportUrl, window.location.href);
-        exportUrl.search = url.search;
+        applyFilterParams(exportUrl.searchParams);
         exportUrl.searchParams.delete("page");
         exportLink.href = exportUrl.href;
       };
 
-      const renderFilterButtons = () => {
-        filterButtons.forEach((button) => {
-          const active = button.dataset.status === currentStatus;
-          button.classList.toggle("btn-success", active);
-          button.classList.toggle("btn-outline-success", !active);
-          button.setAttribute("aria-pressed", String(active));
+      const readFilterControls = () => ({
+        status: statusSelect.value || "all",
+        start_date: startDateInput.value,
+        end_date: endDateInput.value
+      });
+
+      // Jangan timpa kontrol yang sedang diedit pengguna saat polling berjalan.
+      const renderFilterControls = () => {
+        [[statusSelect, currentFilters.status], [startDateInput, currentFilters.start_date],
+         [endDateInput, currentFilters.end_date]].forEach(([control, value]) => {
+          if (document.activeElement !== control && control.value !== value) control.value = value;
         });
       };
 
+      const sameFilters = (a, b) => a.status === b.status && a.start_date === b.start_date && a.end_date === b.end_date;
+
       const updateNavigation = () => {
-        const matchesSelection = pagination.active_status === currentStatus && pagination.current_page === currentPage;
+        const matchesSelection = sameFilters(filtersFromPagination(pagination), currentFilters) && pagination.current_page === currentPage;
         previousButton.disabled = isNavigating || !matchesSelection || !pagination.has_previous;
         nextButton.disabled = isNavigating || !matchesSelection || !pagination.has_next;
-        filterButtons.forEach((button) => { button.disabled = isNavigating; });
         historyBody.setAttribute("aria-busy", String(isNavigating || activeRequest !== null));
+      };
+
+      const renderHistoryCount = (data) => {
+        const total = data.total_count || 0;
+        setText(historyCount, total
+          ? `Menampilkan ${data.pagination.start_index}–${data.pagination.end_index} dari ${total} pembacaan`
+          : "Menampilkan 0 dari 0 pembacaan");
       };
 
       const setText = (element, value) => {
@@ -297,16 +354,16 @@
         });
       };
 
-      const makeSoilBadge = (status) => {
-        const badge = document.createElement("span");
-        const classes = { Kering: "soil-dry", Normal: "soil-normal", Basah: "soil-wet" };
-        badge.className = `soil-status-badge ${classes[status] || "soil-no-data"}`;
-        badge.textContent = status || "Tidak Ada Data";
-        return badge;
+      const makeChannelChip = (node) => {
+        const chip = document.createElement("span");
+        chip.className = `soil-chip soil-status-badge ${node.badge_class || "soil-no-data"}`;
+        chip.textContent = node.status && node.adc != null
+          ? `${node.channel}: ${node.adc} (${node.status})`
+          : `${node.channel}: —`;
+        return chip;
       };
 
       const renderHistory = (items) => {
-        const body = document.getElementById("sensor-history-body");
         const rows = document.createDocumentFragment();
         items.forEach((item) => {
           const row = document.createElement("tr");
@@ -320,16 +377,16 @@
           }
           makeCell(row, item.temp == null ? "—" : Number(item.temp).toFixed(1));
           makeCell(row, item.rh == null ? "—" : Number(item.rh).toFixed(1));
-          makeCell(row, item.adc ?? "—");
-          makeCell(row, "").appendChild(makeSoilBadge(item.status_tanah));
+          const channelCell = makeCell(row, "");
+          (item.soil_channels || []).forEach((node) => channelCell.appendChild(makeChannelChip(node)));
           rows.appendChild(row);
         });
         if (!items.length) {
           const row = document.createElement("tr");
-          makeCell(row, "Belum ada riwayat pembacaan sensor.", "text-center text-secondary py-4").colSpan = 6;
+          makeCell(row, emptyHistoryMessage, "text-center text-secondary py-4").colSpan = 5;
           rows.appendChild(row);
         }
-        body.replaceChildren(rows);
+        historyBody.replaceChildren(rows);
       };
 
       const refreshDashboard = async (navigation = false) => {
@@ -343,8 +400,7 @@
         updateNavigation();
         try {
           const url = new URL(main.dataset.jsonUrl, window.location.href);
-          url.search = window.location.search;
-          url.searchParams.set("status", currentStatus);
+          applyFilterParams(url.searchParams);
           url.searchParams.set("page", String(currentPage));
           const response = await fetch(url, {
             headers: { "Accept": "application/json" },
@@ -357,14 +413,15 @@
           // Request lama tidak boleh menimpa filter/halaman pilihan terbaru.
           if (sequence !== latestRequestId || controller.signal.aborted || document.hidden) return;
           pagination = data.pagination;
-          currentStatus = pagination.active_status;
+          currentFilters = filtersFromPagination(pagination);
           currentPage = pagination.current_page;
-          renderFilterButtons();
+          renderFilterControls();
           syncQueryString();
           renderWateringAlerts(data.watering_alerts || []);
           renderDevices(data.devices);
           renderHistory(data.sensor_history || []);
-          setText(document.getElementById("history-page-info"), `Menampilkan halaman ${currentPage} dari ${pagination.total_pages} (Total ${pagination.total_items} data)`);
+          renderHistoryCount(data);
+          setText(document.getElementById("history-page-info"), `Halaman ${currentPage} dari ${pagination.total_pages}`);
           setText(document.getElementById("summary-total"), data.summary.total);
           setText(document.getElementById("summary-online"), data.summary.online);
           setText(document.getElementById("summary-offline"), data.summary.offline);
@@ -389,33 +446,48 @@
         }
       };
 
-      const selectHistory = (status, page) => {
-        if (isNavigating || document.hidden) return;
+      // Debounce 300 ms: perubahan beruntun hanya memicu satu fetch terakhir.
+      const selectHistory = (filters, page) => {
+        if (document.hidden) return;
         isNavigating = true;
         window.clearTimeout(refreshTimer);
+        window.clearTimeout(navigationTimer);
         // Invalidasi segera, termasuk selama jeda sebelum fetch berikutnya.
         ++latestRequestId;
         if (activeRequest) activeRequest.abort();
         activeRequest = null;
-        currentStatus = status;
+        currentFilters = { ...filters };
         currentPage = page;
-        renderFilterButtons();
         syncQueryString();
         updateNavigation();
-        setText(refreshStatus, "Memuat halaman...");
+        setText(refreshStatus, "Memuat data...");
         navigationTimer = window.setTimeout(() => {
           navigationTimer = null;
           refreshDashboard(true);
         }, navigationDelay);
       };
-      filterButtons.forEach((button) => {
-        button.addEventListener("click", () => selectHistory(button.dataset.status, 1));
+
+      // Setiap perubahan filter kembali ke halaman 1.
+      const applyFilters = () => selectHistory(readFilterControls(), 1);
+      filterForm.addEventListener("submit", (event) => {
+        event.preventDefault();
+        applyFilters();
+      });
+      [statusSelect, startDateInput, endDateInput].forEach((control) => {
+        control.addEventListener("change", applyFilters);
+      });
+      resetLink.addEventListener("click", (event) => {
+        event.preventDefault();
+        statusSelect.value = defaultFilters.status;
+        startDateInput.value = defaultFilters.start_date;
+        endDateInput.value = defaultFilters.end_date;
+        selectHistory(defaultFilters, 1);
       });
       previousButton.addEventListener("click", () => {
-        if (!previousButton.disabled) selectHistory(currentStatus, pagination.previous_page_number);
+        if (!previousButton.disabled) selectHistory(currentFilters, pagination.previous_page_number);
       });
       nextButton.addEventListener("click", () => {
-        if (!nextButton.disabled) selectHistory(currentStatus, pagination.next_page_number);
+        if (!nextButton.disabled) selectHistory(currentFilters, pagination.next_page_number);
       });
 
       document.addEventListener("visibilitychange", () => {

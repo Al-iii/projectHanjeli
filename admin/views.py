@@ -1,7 +1,7 @@
 
 """View dashboard Modul Administrasi Smart Agriculture."""
 
-from datetime import date, datetime
+from datetime import date, datetime, time, timedelta, timezone as dt_timezone
 from io import BytesIO
 import math
 import re
@@ -10,12 +10,12 @@ from zoneinfo import ZoneInfo
 
 from django.core.paginator import Paginator
 from django.db import IntegrityError, transaction
-from django.db.models import Count, Max, OuterRef, Prefetch, Subquery
+from django.db.models import Count, Max, OuterRef, Prefetch, Q, Subquery
 from django.http import Http404, JsonResponse, HttpResponse
 from django.shortcuts import render, get_object_or_404, redirect
 from django.urls import reverse
 from django.utils import timezone
-from django.utils.http import content_disposition_header
+from django.utils.http import content_disposition_header, urlencode
 from django.views.decorators.cache import never_cache
 from django.views.decorators.http import require_http_methods
 
@@ -34,12 +34,20 @@ from mqtt_receiver.models import Telemetry
 ADC_KERING = thresholds.SOIL_ADC_DRY
 ADC_BASAH = thresholds.SOIL_ADC_WET
 
+WIB = ZoneInfo("Asia/Jakarta")
+
 HISTORY_PAGE_SIZE = 10
-HISTORY_STATUS_CHOICES = (
-    ("all", "Semua"), ("kering", "Kering"),
-    ("normal", "Normal"), ("basah", "Basah"),
+# Filter Kondisi Tanah: dicek pada minimal satu channel 17/18/19.
+SOIL_STATUS_FILTER_CHOICES = (
+    ("all", "Semua Kondisi"), ("Basah", "Basah"),
+    ("Normal", "Normal"), ("Kering", "Kering"),
 )
 SOIL_CHANNELS = (17, 18, 19)
+# Jumlah posisi list raw_payload["soil"]["nodes"] yang diperiksa filter SQL.
+# Firmware mengirim 3 node; batas ini memberi ruang untuk node tambahan.
+SOIL_NODE_SCAN_LIMIT = 8
+# Batas atas "Kering" di SQL agar nilai teks/boolean JSON tidak lolos.
+SOIL_ADC_UPPER_GUARD = 1e300
 SOIL_BADGE_CLASSES = {
     "Basah": "soil-wet",
     "Normal": "soil-normal",
@@ -158,26 +166,113 @@ def _get_watering_alerts(devices):
         if soil["status"] == "Kering"
     ]
 
-def _filtered_sensor_readings(status="all"):
-    """Satu sumber filter/urutan untuk HTML, polling JSON, dan export CSV."""
-    active_status = (status or "all").strip().lower()
-    if active_status not in dict(HISTORY_STATUS_CHOICES):
-        active_status = "all"
-    readings = Telemetry.objects.filter(soil_adc__gte=0)
-    if active_status == "basah":
-        readings = readings.filter(soil_adc__lt=ADC_BASAH)
-    elif active_status == "normal":
-        readings = readings.filter(soil_adc__gte=ADC_BASAH, soil_adc__lte=ADC_KERING)
-    elif active_status == "kering":
-        readings = readings.filter(soil_adc__gt=ADC_KERING)
-    return active_status, readings.order_by("-received_at", "-pk")
+FILTER_DATE_RE = re.compile(r"\d{4}-\d{2}-\d{2}")
 
 
-def _get_sensor_history(status="all", page=1):
-    """Filter seluruh riwayat ADC valid sebelum mengambil halaman aktif."""
-    active_status, readings = _filtered_sensor_readings(status)
+def _parse_filter_date(value):
+    """Tanggal YYYY-MM-DD valid, selain itu None (diabaikan tanpa error)."""
+    value = (value or "").strip()
+    if not FILTER_DATE_RE.fullmatch(value):
+        return None
+    try:
+        return date.fromisoformat(value)
+    except ValueError:
+        return None
+
+
+def _wib_day_start(day):
+    """Awal hari WIB dalam UTC; None bila di luar rentang datetime (mis. 0001-01-01)."""
+    try:
+        return datetime.combine(day, time.min, tzinfo=WIB).astimezone(dt_timezone.utc)
+    except OverflowError:
+        return None
+
+
+def _soil_condition_q(status):
+    """
+    Q: minimal satu channel tanah (17/18/19) pada raw_payload memenuhi kondisi.
+
+    Payload menyimpan node sebagai list ({"address", "adc", "online"}) dengan
+    urutan bebas, jadi setiap posisi list diperiksa. Node offline diabaikan,
+    sama seperti tampilan riwayat. Setiap kondisi memakai batas bawah DAN atas:
+    di SQLite nilai teks/boolean JSON selalu "lebih besar" dari angka, sehingga
+    batas atas mencegah nilai non-angka ikut lolos.
+    """
+    bounds = {
+        "Basah": {"gte": 0, "lt": ADC_BASAH},
+        "Normal": {"gte": ADC_BASAH, "lte": ADC_KERING},
+        "Kering": {"gt": ADC_KERING, "lt": SOIL_ADC_UPPER_GUARD},
+    }[status]
+    condition = Q()
+    for index in range(SOIL_NODE_SCAN_LIMIT):
+        node = f"raw_payload__soil__nodes__{index}__"
+        condition |= (
+            Q(**{f"{node}address__in": SOIL_CHANNELS})
+            & (Q(**{f"{node}online__isnull": True}) | ~Q(**{f"{node}online": False}))
+            & Q(**{f"{node}adc__{lookup}": value for lookup, value in bounds.items()})
+        )
+    return condition
+
+
+def _get_filtered_sensor_queryset(request):
+    """
+    Satu-satunya sumber filter & urutan untuk /sensor/, /sensor/data/, dan
+    /sensor/export-csv/. Mengembalikan (filter aktif yang sudah dinormalisasi,
+    queryset Telemetry terurut terbaru lebih dulu).
+    """
+    params = request.GET
+    raw_status = (params.get("status") or "").strip().lower()
+    status = next(
+        (value for value, _ in SOIL_STATUS_FILTER_CHOICES if value.lower() == raw_status),
+        "all",
+    )
+    start = _parse_filter_date(params.get("start_date"))
+    end = _parse_filter_date(params.get("end_date"))
+
+    readings = Telemetry.objects.all()
+    if status != "all":
+        readings = readings.filter(_soil_condition_q(status))
+    lower = _wib_day_start(start) if start else None
+    if lower:
+        readings = readings.filter(received_at__gte=lower)
+    # Inklusif hingga 23:59:59.999999 WIB pada tanggal akhir.
+    upper = _wib_day_start(end + timedelta(days=1)) if end and end < date.max else None
+    if upper:
+        readings = readings.filter(received_at__lt=upper)
+
+    filters = {
+        "status": status,
+        "start_date": start.isoformat() if start else "",
+        "end_date": end.isoformat() if end else "",
+    }
+    return filters, readings.order_by("-received_at", "-pk")
+
+
+def _filter_query_string(filters):
+    """Query string filter aktif (tanpa page) untuk tautan Export Excel."""
+    return urlencode({key: value for key, value in filters.items() if value})
+
+
+def _filter_summary(filters):
+    """Ringkasan filter untuk sub-judul laporan Excel."""
+    status_label = dict(SOIL_STATUS_FILTER_CHOICES)[filters["status"]]
+    start, end = filters["start_date"], filters["end_date"]
+    if start and end:
+        tanggal = f"{start} s.d. {end}"
+    elif start:
+        tanggal = f"sejak {start}"
+    elif end:
+        tanggal = f"s.d. {end}"
+    else:
+        tanggal = "Semua Tanggal"
+    return f"Filter: Kondisi={status_label} | Tanggal={tanggal}"
+
+
+def _get_sensor_history(request):
+    """Terapkan filter ke seluruh riwayat sebelum mengambil halaman aktif."""
+    filters, readings = _get_filtered_sensor_queryset(request)
     paginator = Paginator(readings, HISTORY_PAGE_SIZE)
-    history_page = paginator.get_page(page)
+    history_page = paginator.get_page(request.GET.get("page"))
     history = list(history_page.object_list)
     pots_by_device = {}
     pots = Pot.objects.filter(
@@ -186,29 +281,37 @@ def _get_sensor_history(status="all", page=1):
     for pot in sorted(pots, key=natural_pot_sort_key):
         pots_by_device.setdefault(pot.device_terpasang_id, []).append(pot.kode_pot)
 
+    total_count = paginator.count
     return {
+        "total_count": total_count,
+        "filters": filters,
+        "filter_query": _filter_query_string(filters),
         "pagination": {
             "current_page": history_page.number,
             "total_pages": paginator.num_pages,
-            "total_items": paginator.count,
+            "total_items": total_count,
+            "start_index": history_page.start_index() if total_count else 0,
+            "end_index": history_page.end_index() if total_count else 0,
             "has_previous": history_page.has_previous(),
             "has_next": history_page.has_next(),
             "previous_page_number": history_page.previous_page_number() if history_page.has_previous() else None,
             "next_page_number": history_page.next_page_number() if history_page.has_next() else None,
-            "active_status": active_status,
+            "active_status": filters["status"],
+            "start_date": filters["start_date"],
+            "end_date": filters["end_date"],
         },
         "sensor_history": [
             {
                 "id": item.pk,
                 "waktu": item.received_at.isoformat(),
-                "waktu_label": timezone.localtime(item.received_at).strftime("%d/%m/%Y %H:%M:%S"),
+                "waktu_label": timezone.localtime(item.received_at, WIB).strftime("%d/%m/%Y %H:%M:%S"),
                 "device_id": item.device_id,
                 # Telemetry lama tidak menyimpan relasi pot saat pengukuran.
                 "pots": pots_by_device.get(item.device_id, []),
                 "temp": item.temperature,
                 "rh": item.air_humidity,
-                "adc": item.soil_adc,
-                "status_tanah": klasifikasi_status_tanah(item.soil_adc),
+                # Kondisi per channel saat telemetry diterima (sama dengan Excel).
+                "soil_channels": _historical_soil_channels(item.raw_payload),
             }
             for item in history
         ],
@@ -242,9 +345,9 @@ def kelola_sensor(request):
         "total_offline": total - online,
         "judul_halaman": "Kelola Sensor",
         "menu_aktif": "kelola_sensor",
-        "history_filters": HISTORY_STATUS_CHOICES,
+        "status_filter_choices": SOIL_STATUS_FILTER_CHOICES,
     }
-    context.update(_get_sensor_history(request.GET.get("status"), request.GET.get("page")))
+    context.update(_get_sensor_history(request))
 
     return render(
         request,
@@ -304,7 +407,9 @@ def data_sensor_json(request):
         },
     }
 
-    payload.update(_get_sensor_history(request.GET.get("status"), request.GET.get("page")))
+    history = _get_sensor_history(request)
+    history.pop("filter_query")
+    payload.update(history)
     return JsonResponse(payload)
 
 
@@ -498,22 +603,27 @@ def _historical_soil_channels(payload):
             if not isinstance(node, dict) or type(node.get("address")) is not int:
                 continue
             if node["address"] in SOIL_CHANNELS:
-                readings.append(SimpleNamespace(
-                    address=node["address"], adc=None if node.get("online") is False else node.get("adc"),
-                ))
+                adc = node.get("adc")
+                # Hanya angka JSON yang dianggap ADC (sama dengan filter SQL);
+                # teks seperti "3000" atau boolean dianggap tidak ada data.
+                if node.get("online") is False or not isinstance(adc, (int, float)):
+                    adc = None
+                readings.append(SimpleNamespace(address=node["address"], adc=adc))
     return _get_soil_channels(readings)
 
 
 @never_cache
 @require_http_methods(["GET"])
 def export_sensor_csv(request):
-    active_status, readings = _filtered_sensor_readings(request.GET.get("status"))
+    # Queryset identik dengan tabel web (helper yang sama), tanpa paginasi.
+    filters, readings = _get_filtered_sensor_queryset(request)
+    readings = list(readings.only(
+        "device_id", "received_at", "temperature", "air_humidity", "raw_payload",
+    ).iterator(chunk_size=2000))
 
     def rows():
-        for number, item in enumerate(readings.only(
-            "device_id", "received_at", "temperature", "air_humidity", "raw_payload",
-        ).iterator(chunk_size=2000), 1):
-            row = [number, timezone.localtime(item.received_at, ZoneInfo("Asia/Jakarta")).replace(tzinfo=None),
+        for number, item in enumerate(readings, 1):
+            row = [number, timezone.localtime(item.received_at, WIB).replace(tzinfo=None),
                    item.device_id, item.temperature, item.air_humidity]
             for channel in _historical_soil_channels(item.raw_payload):
                 row.extend([channel["adc"], channel["status"]])
@@ -521,7 +631,7 @@ def export_sensor_csv(request):
 
     return _excel_response(f"rekap_data_sensor_{timezone.localdate():%Y%m%d}.xlsx",
         "Rekap Data Sensor", "REKAP DATA PEMBACAAN SENSOR IOT",
-        f"Filter status riwayat: {dict(HISTORY_STATUS_CHOICES)[active_status]} | Semua halaman | Waktu WIB", [
+        f"{_filter_summary(filters)} | Total {len(readings)} pembacaan | Semua halaman | Waktu WIB", [
         "No", "Waktu Pembacaan", "ID Perangkat", "Suhu Udara (°C)", "Kelembapan Udara (%)",
         "Nilai ADC Ch 17", "Kondisi Tanah Ch 17", "Nilai ADC Ch 18", "Kondisi Tanah Ch 18", "Nilai ADC Ch 19", "Kondisi Tanah Ch 19",
     ], rows())
