@@ -141,6 +141,8 @@ def process_telemetry(topic_device_id, payload):
         )
 
     # Administrasi memakai snapshot; dashboard memakai riwayat Telemetry.
+    # Riwayat disimpan per jam WIB (upsert) dan dibatasi 24 baris/perangkat,
+    # lihat mqtt_receiver.storage.simpan_pembacaan_sensor_per_jam.
     save_telemetry({**payload, "device_id": device_id})
     # Status pompa/valve + deteksi event penyiraman (buka/tutup sesi pompa).
     perbarui_dari_telemetry(device, payload)
