@@ -23,5 +23,6 @@ class WorkerDashboardTests(TestCase):
         self.assertEqual(data['telemetry']['soil_adc'], 408)
         self.assertContains(self.client.get('/'), 'TEST-DEVICE')
         process_telemetry('TEST-DEVICE', payload)
-        self.assertEqual(Telemetry.objects.count(), 2)
+        # Pesan kedua di jam yang sama memperbarui baris jam berjalan.
+        self.assertEqual(Telemetry.objects.count(), 1)
         self.assertEqual(DataWeather.objects.count(), 1)

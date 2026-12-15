@@ -11,7 +11,7 @@ os.environ.setdefault('DJANGO_SETTINGS_MODULE', 'hanjeli.settings')
 django.setup()
 
 from django.db import close_old_connections
-from .models import Telemetry
+from .storage import simpan_pembacaan_sensor_per_jam
 
 
 # Konfigurasi MQTT
@@ -52,7 +52,8 @@ def get_online_node(payload, section):
     return nodes[0] if nodes else {}
 
 
-def save_telemetry(payload):
+def save_telemetry(payload, waktu=None):
+    """Simpan telemetry lewat hourly upsert (1 baris/jam WIB, maks. 24 baris/perangkat)."""
     device_id = payload.get('device_id')
 
     if not device_id:
@@ -66,9 +67,7 @@ def save_telemetry(payload):
     close_old_connections()
 
     try:
-        telemetry = Telemetry.objects.create(
-            device_id=device_id,
-
+        telemetry = simpan_pembacaan_sensor_per_jam(device_id, dict(
             temperature=to_float(weather.get('temp')),
             air_humidity=to_float(weather.get('rh')),
             lux=to_float(weather.get('lux')),
@@ -86,8 +85,8 @@ def save_telemetry(payload):
             wifi_rssi=to_int(payload.get('wifi_rssi')),
             uptime_s=to_int(payload.get('uptime_s')),
 
-            raw_payload=payload
-        )
+            raw_payload=payload,
+        ), waktu=waktu)
 
         print('Data berhasil disimpan ke database!')
         print(f'Device ID: {telemetry.device_id}')
@@ -95,6 +94,7 @@ def save_telemetry(payload):
         print(f'Kelembapan udara: {telemetry.air_humidity}')
         print(f'ADC tanah: {telemetry.soil_adc}')
         print(f'Waktu: {telemetry.received_at}')
+        return telemetry
 
     finally:
         close_old_connections()
