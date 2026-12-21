@@ -87,7 +87,10 @@ class DeviceForm(forms.ModelForm):
 
 class PotForm(forms.ModelForm):
     # Segmen statis rute pot saat ini dan kata cadangan sistem.
-    RESERVED_CODES = {"create", "tambah", "edit", "delete", "hapus", "api", "data", "pertumbuhan", "export-csv"}
+    RESERVED_CODES = {
+        "create", "tambah", "edit", "delete", "hapus", "api", "data", "pertumbuhan", "export-csv",
+        "input-massal",
+    }
 
     class Meta:
         model = Pot

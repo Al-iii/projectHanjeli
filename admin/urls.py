@@ -44,6 +44,8 @@ urlpatterns += [
     path("device/<str:device_id>/delete/", views.device_delete, name="device_delete"),
     path("pot/", views.pot_list, name="pot_list"),
     path("pot/export-csv/", views.export_pots_csv, name="export_pots_csv"),
+    # Rute statis harus berada di atas pot/<str:kode_pot>/ agar tidak dianggap kode pot.
+    path("pot/input-massal/", views.input_massal_pertumbuhan, name="input_massal_pertumbuhan"),
     path("pot/create/", views.pot_create, name="pot_create"),
     path("pot/<str:kode_pot>/edit/", views.pot_update, name="pot_update"),
     path("pot/<str:kode_pot>/delete/", views.pot_delete, name="pot_delete"),

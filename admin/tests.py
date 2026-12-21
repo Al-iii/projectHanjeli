@@ -11,7 +11,7 @@ from django.db import IntegrityError, connection
 from django.db.migrations.executor import MigrationExecutor
 from django.test import Client, SimpleTestCase, TestCase, TransactionTestCase
 from django.urls import resolve, reverse
-from django.utils import timezone
+from django.utils import dateformat, timezone
 
 from mqtt_receiver.models import Telemetry
 
@@ -1542,3 +1542,219 @@ class HourlyTelemetryStorageTests(AdminTestCase):
                                  data["total_count"])
         # Basah & Normal ada di setiap jam (ch19=300, ch18=1500).
         self.assertEqual(self.client.get("/sensor/data/", {"status": "Basah"}).json()["total_count"], 24)
+
+
+class BulkGrowthInputTests(AdminTestCase):
+    """Input Massal Pertumbuhan: banyak pot dalam satu form dan satu transaksi."""
+
+    URL = "/sensor/pot/input-massal/"
+    DAY = "2026-12-21"
+
+    def setUp(self):
+        # Dibuat acak agar urutan alami benar-benar diuji.
+        numbers = list(range(1, 26))
+        for number in numbers[::2] + numbers[1::2]:
+            Pot.objects.create(
+                kode_pot=f"POT-{number}", jenis_tanaman="Hanjeli",
+                tanggal_tanam=date(2026, 11, 1), fase_pertumbuhan="Vegetatif",
+            )
+
+    def post_rows(self, rows, tanggal=None, **extra):
+        data = {"tanggal": self.DAY if tanggal is None else tanggal, **extra}
+        for code, (tinggi, batang) in rows.items():
+            data[f"tinggi_cm::{code}"] = tinggi
+            data[f"jumlah_batang::{code}"] = batang
+        return self.client.post(self.URL, data)
+
+    def row_errors(self, response):
+        return {row["pot"].pk: row["errors"] for row in response.context["rows"] if row["errors"]}
+
+    def test_get_lists_pots_in_natural_order_with_latest_reference_and_today(self):
+        PertumbuhanPot.objects.create(pot_id="POT-2", tanggal="2026-11-10", tinggi_cm=10, jumlah_batang=2)
+        PertumbuhanPot.objects.create(pot_id="POT-2", tanggal="2026-12-01", tinggi_cm=21.5, jumlah_batang=4)
+        PertumbuhanPot.objects.create(pot_id="POT-2", tanggal="2026-11-20", tinggi_cm=15, jumlah_batang=3)
+        self.assertEqual(resolve(self.URL).url_name, "input_massal_pertumbuhan")
+        self.assertEqual(reverse("administrasi:input_massal_pertumbuhan"), self.URL)
+        with self.assertNumQueries(1):
+            response = self.client.get(self.URL)
+        self.assertEqual(response.status_code, 200)
+        codes = [row["pot"].pk for row in response.context["rows"]]
+        self.assertEqual(codes, [f"POT-{n}" for n in range(1, 26)])
+        html = response.content.decode()
+        positions = [html.index(f'name="tinggi_cm::POT-{n}"') for n in (1, 2, 9, 10, 25)]
+        self.assertEqual(positions, sorted(positions))
+        today = timezone.localdate(timezone.now(), ZoneInfo("Asia/Jakarta")).isoformat()
+        self.assertEqual(response.context["tanggal"], today)
+        self.assertContains(response, f'name="tanggal" value="{today}"')
+        # Referensi = pengukuran tanggal terbaru (bukan yang terakhir dibuat).
+        self.assertContains(response, f'{dateformat.format(date(2026, 12, 1), "d M Y")} · 21.5 cm · 4 batang')
+        self.assertContains(response, "Belum ada pengukuran")
+        for text in ("Tanggal Pengukuran", "Kode Pot", "Pengukuran Terakhir (Referensi)", "Tinggi (cm)",
+                     "Jumlah Batang", "Simpan Semua Pengukuran", "Kosongkan Isian", "Kembali ke Kelola Pot",
+                     "0 dari 25 pot terisi", "csrfmiddlewaretoken"):
+            self.assertContains(response, text)
+        # Route detail pot tetap berfungsi dan "input-massal" tidak bisa jadi kode pot.
+        self.assertEqual(self.client.get("/sensor/pot/POT-1/").status_code, 200)
+        self.assertEqual(resolve("/sensor/pot/POT-1/").url_name, "pot_detail")
+        form = PotForm(data={"kode_pot": "Input-Massal", "jenis_tanaman": "Hanjeli",
+                             "tanggal_tanam": "2026-11-01", "fase_pertumbuhan": "Bibit"})
+        self.assertFalse(form.is_valid())
+        self.assertIn("kata cadangan sistem", form.errors["kode_pot"][0])
+        self.assertEqual(self.client.put(self.URL).status_code, 405)
+
+    def test_kelola_pot_has_bulk_input_button(self):
+        self.assertContains(self.client.get("/sensor/pot/"), f'href="{self.URL}"')
+        self.assertContains(self.client.get("/sensor/pot/"), "Input Massal Pertumbuhan")
+
+    def test_post_all_25_pots_saves_exact_values_and_redirects_with_message(self):
+        rows = {f"POT-{n}": (f"{10 + n}.5", str(n % 7 + 1)) for n in range(1, 26)}
+        response = self.post_rows(rows)
+        # Jangan ikuti redirect di sini agar pesan sukses belum terbaca.
+        self.assertRedirects(response, "/sensor/pot/", fetch_redirect_response=False)
+        saved = {row.pot_id: row for row in PertumbuhanPot.objects.all()}
+        self.assertEqual(len(saved), 25)
+        for n in range(1, 26):
+            row = saved[f"POT-{n}"]
+            self.assertEqual(row.tanggal, date(2026, 12, 21))
+            self.assertEqual(row.tinggi_cm, 10 + n + 0.5)
+            self.assertEqual(row.jumlah_batang, n % 7 + 1)
+        page = self.client.get("/sensor/pot/")
+        self.assertContains(page, "Berhasil menyimpan pengukuran 25 pot untuk tanggal 21/12/2026.")
+        self.assertContains(page, "35.5 cm")  # POT-25 kini memakai tinggi terbaru
+
+    def test_blank_rows_are_skipped_and_only_filled_rows_saved(self):
+        rows = {f"POT-{n}": ("", "") for n in range(1, 26)}
+        rows.update({"POT-3": ("12", "2"), "POT-7": ("8.25", "1"), "POT-10": (" 30 ", " 5 "),
+                     "POT-18": ("14", "3"), "POT-25": ("40", "6")})
+        response = self.post_rows(rows)
+        self.assertRedirects(response, "/sensor/pot/", fetch_redirect_response=False)
+        self.assertEqual(
+            sorted(PertumbuhanPot.objects.values_list("pot_id", "tinggi_cm", "jumlah_batang")),
+            sorted([("POT-3", 12, 2), ("POT-7", 8.25, 1), ("POT-10", 30, 5), ("POT-18", 14, 3), ("POT-25", 40, 6)]),
+        )
+        self.assertContains(self.client.get("/sensor/pot/"), "Berhasil menyimpan pengukuran 5 pot")
+
+    def test_any_invalid_row_cancels_everything_and_preserves_input(self):
+        PertumbuhanPot.objects.create(pot_id="POT-9", tanggal="2026-11-15", tinggi_cm=9, jumlah_batang=2)
+        before = list(PertumbuhanPot.objects.values())
+        rows = {
+            "POT-1": ("12.5", "3"),          # valid, tetap tidak boleh tersimpan
+            "POT-2": ("15", ""),             # hanya tinggi
+            "POT-3": ("", "4"),              # hanya batang
+            "POT-4": ("-5", "2"),            # negatif
+            "POT-5": ("abc", "2"),           # bukan angka
+            "POT-6": ("0", "2"),             # tinggi harus > 0
+            "POT-7": ("10", "1.5"),          # batang bukan bulat
+            "POT-8": ("10", "0"),            # batang minimal 1
+            "POT-11": ("nan", "2"),          # bukan angka berhingga
+            "POT-12": ("22", "5"),           # valid
+        }
+        response = self.post_rows(rows)
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(list(PertumbuhanPot.objects.values()), before)
+        errors = self.row_errors(response)
+        self.assertEqual(set(errors), {"POT-2", "POT-3", "POT-4", "POT-5", "POT-6", "POT-7", "POT-8", "POT-11"})
+        for code in ("POT-2", "POT-3"):
+            self.assertIn("Isi tinggi tanaman dan jumlah batang sekaligus", errors[code][0])
+        self.assertIn("Tinggi tanaman harus berupa angka lebih dari 0 cm.", errors["POT-4"])
+        self.assertIn("Tinggi tanaman harus berupa angka lebih dari 0 cm.", errors["POT-5"])
+        self.assertIn("Tinggi tanaman harus berupa angka lebih dari 0 cm.", errors["POT-6"])
+        self.assertIn("Jumlah batang harus bilangan bulat minimal 1.", errors["POT-7"])
+        self.assertIn("Jumlah batang harus bilangan bulat minimal 1.", errors["POT-8"])
+        self.assertContains(response, "Data belum disimpan.")
+        self.assertContains(response, "Perbaiki 8 baris pot")
+        self.assertContains(response, "bulk-row-error")
+        self.assertContains(response, 'id="bulk-error-2"')
+        # Semua isian (valid maupun salah) dikembalikan utuh.
+        for code, (tinggi, batang) in rows.items():
+            self.assertContains(response, f'name="tinggi_cm::{code}" value="{tinggi}"')
+            self.assertContains(response, f'name="jumlah_batang::{code}" value="{batang}"')
+        self.assertContains(response, f'name="tanggal" value="{self.DAY}"')
+
+    def test_measurement_before_planting_date_is_rejected_per_row(self):
+        Pot.objects.filter(pk="POT-4").update(tanggal_tanam=date(2026, 12, 25))
+        response = self.post_rows({"POT-1": ("10", "2"), "POT-4": ("10", "2")})
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(self.row_errors(response), {"POT-4": [
+            "Tanggal pengukuran tidak boleh lebih awal dari tanggal tanam pot (2026-12-25)."
+        ]})
+        self.assertFalse(PertumbuhanPot.objects.exists())
+
+    def test_invalid_or_missing_global_date_saves_nothing_and_keeps_values(self):
+        for tanggal in ("", "2026-13-40", "21/12/2026", "2026-12-1", "kemarin"):
+            with self.subTest(tanggal=tanggal):
+                response = self.post_rows({"POT-1": ("10", "2"), "POT-2": ("-1", "2")}, tanggal=tanggal)
+                self.assertEqual(response.status_code, 200)
+                self.assertContains(response, "Tanggal pengukuran wajib diisi dengan format YYYY-MM-DD yang valid.")
+                self.assertContains(response, 'name="tinggi_cm::POT-1" value="10"')
+                # Kesalahan nilai tetap dilaporkan; tanggal tidak diulang per baris.
+                self.assertEqual(set(self.row_errors(response)), {"POT-2"})
+                self.assertFalse(PertumbuhanPot.objects.exists())
+
+    def test_empty_submission_shows_warning_and_creates_nothing(self):
+        for rows in ({}, {f"POT-{n}": ("", " ") for n in range(1, 26)}):
+            with self.subTest(rows=len(rows)):
+                response = self.post_rows(rows)
+                self.assertEqual(response.status_code, 200)
+                self.assertContains(response, "Belum ada pot yang diisi.")
+                self.assertNotContains(response, "Data belum disimpan.")
+                self.assertFalse(PertumbuhanPot.objects.exists())
+
+    def test_duplicate_pot_and_date_is_reported_without_overwriting(self):
+        old = PertumbuhanPot.objects.create(pot_id="POT-5", tanggal=self.DAY, tinggi_cm=11, jumlah_batang=2)
+        response = self.post_rows({"POT-5": ("99", "9"), "POT-6": ("20", "3")})
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(self.row_errors(response), {"POT-5": [
+            "Pengukuran POT-5 untuk tanggal 2026-12-21 sudah ada. Ubah data tersebut lewat halaman detail pot."
+        ]})
+        self.assertContains(response, 'href="/sensor/pot/POT-5/"')
+        self.assertContains(response, "Buka detail POT-5 untuk mengedit")
+        self.assertEqual(list(PertumbuhanPot.objects.values_list("pk", "tinggi_cm", "jumlah_batang")),
+                         [(old.pk, 11, 2)])
+        # Tanggal lain untuk pot yang sama tetap boleh.
+        self.assertRedirects(self.post_rows({"POT-5": ("99", "9")}, tanggal="2026-12-22"), "/sensor/pot/")
+        self.assertEqual(PertumbuhanPot.objects.filter(pot_id="POT-5").count(), 2)
+
+    def test_duplicate_created_during_save_rolls_back_whole_batch(self):
+        from django.db.models.query import QuerySet
+
+        original = QuerySet.select_for_update
+
+        def concurrent_insert(queryset, *args, **kwargs):
+            # Simulasikan input bersamaan yang menyimpan POT-2 tepat sebelum pemeriksaan ulang.
+            if not PertumbuhanPot.objects.filter(pot_id="POT-2", tanggal=self.DAY).exists():
+                PertumbuhanPot.objects.create(pot_id="POT-2", tanggal=self.DAY, tinggi_cm=5, jumlah_batang=1)
+            return original(queryset, *args, **kwargs)
+
+        with patch.object(QuerySet, "select_for_update", concurrent_insert):
+            response = self.post_rows({"POT-1": ("10", "2"), "POT-2": ("12", "3")})
+        self.assertEqual(response.status_code, 200)
+        self.assertIn("sudah ada", self.row_errors(response)["POT-2"][0])
+        # Batch dibatalkan; tidak ada data baru dari form ini.
+        self.assertFalse(PertumbuhanPot.objects.filter(tinggi_cm__in=[10, 12]).exists())
+
+    def test_unknown_pot_in_submission_is_rejected(self):
+        response = self.post_rows({"POT-1": ("10", "2"), "POT-99": ("10", "2")})
+        self.assertEqual(response.status_code, 200)
+        self.assertContains(response, "Pot POT-99 tidak ditemukan lagi.")
+        self.assertFalse(PertumbuhanPot.objects.exists())
+
+    def test_bulk_data_appears_chronologically_in_growth_api(self):
+        PertumbuhanPot.objects.create(pot_id="POT-3", tanggal="2026-11-20", tinggi_cm=10, jumlah_batang=2)
+        PertumbuhanPot.objects.create(pot_id="POT-3", tanggal="2026-12-10", tinggi_cm=30, jumlah_batang=4)
+        self.assertRedirects(self.post_rows({"POT-3": ("20.5", "3")}, tanggal="2026-12-01"), "/sensor/pot/")
+        data = self.client.get("/sensor/api/pots/POT-3/growth/").json()
+        self.assertEqual(
+            [(row["tanggal"], row["tinggi_cm"], row["jumlah_batang"], row["hari_ke"]) for row in data["riwayat_pertumbuhan"]],
+            [("2026-11-20", 10, 2, 19), ("2026-12-01", 20.5, 3, 30), ("2026-12-10", 30, 4, 39)],
+        )
+        self.assertEqual(data["terkini"]["tinggi_cm"], 30)
+        pots = {pot["kode_pot"]: pot for pot in self.client.get("/sensor/api/pots/").json()["pots"]}
+        self.assertEqual(pots["POT-3"]["jumlah_catatan"], 3)
+        self.assertEqual(list(pots)[:3], ["POT-1", "POT-2", "POT-3"])
+
+    def test_bulk_input_requires_csrf(self):
+        client = Client(enforce_csrf_checks=True)
+        self.assertEqual(client.post(self.URL, {"tanggal": self.DAY, "tinggi_cm::POT-1": "1",
+                                                 "jumlah_batang::POT-1": "1"}).status_code, 403)
+        self.assertFalse(PertumbuhanPot.objects.exists())

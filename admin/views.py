@@ -8,9 +8,10 @@ import re
 from types import SimpleNamespace
 from zoneinfo import ZoneInfo
 
+from django.contrib import messages
 from django.core.paginator import Paginator
 from django.db import IntegrityError, transaction
-from django.db.models import Count, Max, OuterRef, Prefetch, Q, Subquery
+from django.db.models import Count, F, Max, OuterRef, Prefetch, Q, Subquery
 from django.http import Http404, JsonResponse, HttpResponse
 from django.shortcuts import render, get_object_or_404, redirect
 from django.urls import reverse
@@ -732,6 +733,160 @@ def pertumbuhan_delete(request, kode_pot, log_id):
         entry.delete()
         return redirect("administrasi:pot_detail", kode_pot=kode_pot)
     return render(request, "administrasi/pertumbuhan_confirm_delete.html", {"catatan": entry, "pot": entry.pot})
+
+
+# ==========================================
+# INPUT MASSAL PERTUMBUHAN POT
+# ==========================================
+
+BULK_TINGGI_PREFIX = "tinggi_cm::"
+BULK_BATANG_PREFIX = "jumlah_batang::"
+
+
+class _BulkInputError(Exception):
+    """Batalkan transaksi input massal saat pemeriksaan ulang menemukan duplikat."""
+
+
+def _bulk_rows(pots, data=None):
+    """Satu baris per pot (urutan alami) beserta nilai isian & ringkasan terakhir."""
+    data = data or {}
+    return [
+        {
+            "pot": pot,
+            "index": index,
+            "tinggi_name": f"{BULK_TINGGI_PREFIX}{pot.pk}",
+            "batang_name": f"{BULK_BATANG_PREFIX}{pot.pk}",
+            "tinggi": (data.get(f"{BULK_TINGGI_PREFIX}{pot.pk}") or "").strip(),
+            "batang": (data.get(f"{BULK_BATANG_PREFIX}{pot.pk}") or "").strip(),
+            "errors": [],
+            "duplicate": False,
+        }
+        for index, pot in enumerate(pots, 1)
+    ]
+
+
+def _duplicate_error(pot, tanggal):
+    return (
+        f"Pengukuran {pot.pk} untuk tanggal {tanggal:%Y-%m-%d} sudah ada. "
+        "Ubah data tersebut lewat halaman detail pot."
+    )
+
+
+@require_http_methods(["GET", "POST"])
+def input_massal_pertumbuhan(request):
+    """Catat pertumbuhan banyak pot sekaligus dalam satu transaksi (semua atau tidak sama sekali)."""
+    # Satu query: pot + ringkasan pengukuran terakhir (Subquery), lalu urutan alami.
+    pots = sorted(_pots_with_growth_summary(), key=natural_pot_sort_key)
+    today = timezone.localdate(timezone.now(), WIB)
+    context = {
+        "judul": "Input Massal Pertumbuhan Pot",
+        "tanggal": today.isoformat(),
+        "tanggal_error": "",
+        "global_errors": [],
+        "warning": "",
+    }
+
+    if request.method == "GET":
+        context["rows"] = _bulk_rows(pots)
+        return render(request, "administrasi/input_massal_pertumbuhan.html", context)
+
+    rows = _bulk_rows(pots, request.POST)
+    context["rows"] = rows
+    raw_tanggal = (request.POST.get("tanggal") or "").strip()
+    context["tanggal"] = raw_tanggal
+    tanggal = _parse_filter_date(raw_tanggal)
+    if tanggal is None:
+        context["tanggal_error"] = (
+            "Tanggal pengukuran wajib diisi dengan format YYYY-MM-DD yang valid."
+        )
+
+    # Isian untuk pot yang sudah tidak ada (dihapus/di-rename setelah halaman dibuka)
+    # tidak boleh hilang diam-diam.
+    known = {pot.pk for pot in pots}
+    for key, value in request.POST.items():
+        for prefix in (BULK_TINGGI_PREFIX, BULK_BATANG_PREFIX):
+            code = key[len(prefix):] if key.startswith(prefix) else None
+            if code is not None and code not in known and value.strip():
+                message = f"Pot {code} tidak ditemukan lagi. Muat ulang halaman lalu isi kembali."
+                if message not in context["global_errors"]:
+                    context["global_errors"].append(message)
+
+    filled = []
+    for row in rows:
+        if not row["tinggi"] and not row["batang"]:
+            continue  # Baris kosong dilewati.
+        if not row["tinggi"] or not row["batang"]:
+            row["errors"].append(
+                "Isi tinggi tanaman dan jumlah batang sekaligus, atau kosongkan keduanya."
+            )
+            continue
+        # Aturan validasi sama persis dengan form tambah pengukuran di detail pot.
+        form = PertumbuhanPotForm({
+            "tanggal": tanggal.isoformat() if tanggal else today.isoformat(),
+            "tinggi_cm": row["tinggi"],
+            "jumlah_batang": row["batang"],
+        }, pot=row["pot"])
+        if form.is_valid():
+            if tanggal:
+                filled.append((row, form.cleaned_data))
+        else:
+            for field in ("tinggi_cm", "jumlah_batang", "tanggal"):
+                if field == "tanggal" and tanggal is None:
+                    continue  # Kesalahan tanggal global sudah ditampilkan di atas.
+                row["errors"].extend(form.errors.get(field, []))
+
+    if tanggal and filled:
+        existing = set(PertumbuhanPot.objects.filter(
+            tanggal=tanggal, pot_id__in=[row["pot"].pk for row, _ in filled],
+        ).values_list("pot_id", flat=True))
+        for row, _ in filled:
+            if row["pot"].pk in existing:
+                row["errors"].append(_duplicate_error(row["pot"], tanggal))
+                row["duplicate"] = True
+
+    has_errors = bool(context["tanggal_error"] or context["global_errors"] or any(row["errors"] for row in rows))
+    if not has_errors and not filled:
+        context["warning"] = "Belum ada pot yang diisi. Isi tinggi tanaman dan jumlah batang minimal untuk satu pot."
+        return render(request, "administrasi/input_massal_pertumbuhan.html", context)
+
+    if not has_errors:
+        try:
+            with transaction.atomic():
+                codes = [row["pot"].pk for row, _ in filled]
+                # SQLite: ambil write lock lebih dulu (UPDATE tanpa perubahan nilai),
+                # lalu periksa ulang agar input bersamaan tidak membuat duplikat.
+                Pot.objects.filter(pk__in=codes).update(jenis_tanaman=F("jenis_tanaman"))
+                duplicates = set(PertumbuhanPot.objects.select_for_update().filter(
+                    tanggal=tanggal, pot_id__in=codes,
+                ).values_list("pot_id", flat=True))
+                if duplicates:
+                    for row, _ in filled:
+                        if row["pot"].pk in duplicates:
+                            row["errors"].append(_duplicate_error(row["pot"], tanggal))
+                            row["duplicate"] = True
+                    raise _BulkInputError
+                PertumbuhanPot.objects.bulk_create([
+                    PertumbuhanPot(
+                        pot=row["pot"], tanggal=tanggal,
+                        tinggi_cm=data["tinggi_cm"], jumlah_batang=data["jumlah_batang"],
+                    )
+                    for row, data in filled
+                ])
+        except (_BulkInputError, IntegrityError):
+            if not any(row["errors"] for row in rows):
+                context["global_errors"].append(
+                    "Penyimpanan dibatalkan karena data berubah saat disimpan. Periksa kembali lalu simpan ulang."
+                )
+        else:
+            messages.success(
+                request,
+                f"Berhasil menyimpan pengukuran {len(filled)} pot untuk tanggal {tanggal:%d/%m/%Y}.",
+            )
+            return redirect("administrasi:pot_list")
+
+    # Ada kesalahan: tidak ada yang tersimpan, seluruh isian dikembalikan utuh.
+    context["error_count"] = sum(bool(row["errors"]) for row in rows)
+    return render(request, "administrasi/input_massal_pertumbuhan.html", context)
 
 
 @never_cache

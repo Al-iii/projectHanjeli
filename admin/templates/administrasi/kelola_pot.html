@@ -5,11 +5,16 @@
 {% block content %}
 <div class="d-flex flex-wrap justify-content-between align-items-center gap-2 mb-3">
   <h1 class="h3 mb-0">Kelola Pot</h1>
-  <div class="d-flex gap-2">
+  <div class="d-flex flex-wrap gap-2">
     <a href="{% url 'administrasi:export_pots_csv' %}" class="btn btn-outline-success">Export Rekap Excel</a>
+    <a href="{% url 'administrasi:input_massal_pertumbuhan' %}" class="btn btn-outline-success"><i class="bi bi-table me-1" aria-hidden="true"></i>Input Massal Pertumbuhan</a>
     <a href="{% url 'administrasi:pot_create' %}" class="btn btn-success">Tambah Pot</a>
   </div>
 </div>
+
+{% for message in messages %}
+<div class="alert alert-{% if message.tags == 'error' %}danger{% else %}{{ message.tags|default:'info' }}{% endif %}" role="status">{{ message }}</div>
+{% endfor %}
 
 <div class="table-responsive">
   <table class="table table-striped table-hover align-middle">
