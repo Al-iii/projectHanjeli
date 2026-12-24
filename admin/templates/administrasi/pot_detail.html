@@ -1,31 +1,215 @@
 {% extends "base.html" %}
+{% load static %}
 {% block title %}Detail {{ pot.kode_pot }} — Pertumbuhan Hanjeli{% endblock %}
+{% block extra_head %}
+<style>
+  .kpi-card { border: 0; border-radius: 1rem; box-shadow: 0 .5rem 1.5rem rgba(28, 55, 39, .08); }
+  .kpi-label { color: #617067; font-size: .78rem; letter-spacing: .03em; text-transform: uppercase; }
+  .kpi-note { font-size: .82rem; }
+  .growth-chart-box { position: relative; height: 260px; }
+  .growth-chart-title { font-size: .95rem; font-weight: 700; }
+  .growth-chart-title small { font-weight: 400; color: #617067; }
+  .delta-badge { display: inline-block; padding: .25rem .55rem; border-radius: 999px; font-size: .78rem; font-weight: 700; white-space: nowrap; }
+  .delta-up { background: #d9f4e5; color: #137341; }
+  .delta-flat { background: #e9ecef; color: #58616a; }
+  .delta-down { background: #fde7d9; color: #b54708; }
+  .delta-none { color: #8a948e; font-weight: 600; }
+</style>
+{% endblock %}
 {% block content %}
 <a href="{% url 'administrasi:pot_list' %}" class="link-success">← Kembali ke Kelola Pot</a>
 <div class="d-flex flex-wrap justify-content-between align-items-center gap-2 my-3">
   <div><h1 class="h3 mb-1">{{ pot.kode_pot }} · {{ pot.jenis_tanaman }}</h1><p class="text-secondary mb-0">Catatan tinggi tanaman dan jumlah batang Hanjeli.</p></div>
   <div class="d-flex flex-wrap gap-2">
     <a href="{% url 'administrasi:export_pot_growth_csv' pot.kode_pot %}" class="btn btn-success">Export Excel</a>
+    <a href="{% url 'administrasi:input_massal_pertumbuhan' %}" class="btn btn-outline-success">Input Massal</a>
     <a href="{% url 'administrasi:pot_update' pot.kode_pot %}" class="btn btn-outline-success">Edit informasi pot</a>
   </div>
 </div>
 <p class="alert alert-info small">Dataset awal mencakup <strong>25 pot, POT-1 sampai POT-25</strong>, masing-masing dengan <strong>5 titik pengukuran mingguan</strong> kronologis pada hari ke-7, 14, 21, 28, dan 35 setelah tanam. Data ini merupakan <strong>dataset simulasi</strong>; gunakan pengukuran lapangan untuk analisis kondisi tanaman sebenarnya.</p>
-<div class="row g-3 mb-4">
-  <div class="col-md-4"><div class="card h-100 border-0 shadow-sm"><div class="card-body"><div class="text-secondary small">Tinggi Tanaman Terkini</div><strong class="fs-3">{% if terkini %}{{ terkini.tinggi_cm|floatformat:1 }} cm{% else %}—{% endif %}</strong></div></div></div>
-  <div class="col-md-4"><div class="card h-100 border-0 shadow-sm"><div class="card-body"><div class="text-secondary small">Jumlah Batang Hanjeli</div><strong class="fs-3">{% if terkini %}{{ terkini.jumlah_batang }} batang{% else %}—{% endif %}</strong></div></div></div>
-  <div class="col-md-4"><div class="card h-100 border-0 shadow-sm"><div class="card-body"><div class="text-secondary small">Update Terakhir</div><strong class="fs-4">{{ terkini.tanggal|date:"d M Y"|default:"—" }}</strong></div></div></div>
+
+<!-- Ringkasan progres: dihitung kronologis naik (tanggal, lalu ID). -->
+<div id="growth-progress" class="row g-3 mb-4">
+  <div class="col-sm-6 col-xl-3"><div class="card kpi-card h-100"><div class="card-body">
+    <div class="kpi-label">Total Pengukuran</div>
+    <strong class="fs-3">{{ progres.total_pengukuran|default:0 }} catatan</strong>
+    <div class="kpi-note text-secondary">{% if progres %}Update terakhir {{ terkini.tanggal|date:"d M Y" }}{% if progres.rentang_hari %} · {{ progres.rentang_hari }} hari pemantauan{% endif %}{% else %}Belum ada pengukuran{% endif %}</div>
+  </div></div></div>
+  <div class="col-sm-6 col-xl-3"><div class="card kpi-card h-100"><div class="card-body">
+    <div class="kpi-label">Tinggi Tanaman Terkini</div>
+    <strong class="fs-3">{% if terkini %}{{ terkini.tinggi_cm|floatformat:1 }} cm{% else %}—{% endif %}</strong>
+    <div class="kpi-note">{% if progres and progres.kenaikan_tinggi_total is not None %}{% include "administrasi/_delta_badge.html" with value=progres.kenaikan_tinggi_total unit="cm" decimal=True %} <span class="text-secondary">sejak pengukuran awal ({{ progres.tinggi_awal|floatformat:1 }} cm)</span>{% else %}<span class="text-secondary">Belum ada pembanding</span>{% endif %}</div>
+  </div></div></div>
+  <div class="col-sm-6 col-xl-3"><div class="card kpi-card h-100"><div class="card-body">
+    <div class="kpi-label">Kenaikan Terakhir</div>
+    <strong class="fs-3">{% if progres %}{% include "administrasi/_delta_badge.html" with value=progres.kenaikan_tinggi_terakhir unit="cm" decimal=True %}{% else %}<span class="delta-none">—</span>{% endif %}</strong>
+    <div class="kpi-note text-secondary">{% if progres and progres.kenaikan_tinggi_terakhir is not None %}dibanding catatan sebelumnya{% if progres.selisih_hari_terakhir is not None %} ({{ progres.selisih_hari_terakhir }} hari){% endif %}{% else %}Butuh minimal 2 pengukuran{% endif %}</div>
+  </div></div></div>
+  <div class="col-sm-6 col-xl-3"><div class="card kpi-card h-100"><div class="card-body">
+    <div class="kpi-label">Jumlah Batang Hanjeli</div>
+    <strong class="fs-3">{% if terkini %}{{ terkini.jumlah_batang }} batang{% else %}—{% endif %}</strong>
+    <div class="kpi-note">{% if progres and progres.selisih_batang_total is not None %}{% include "administrasi/_delta_badge.html" with value=progres.selisih_batang_total unit="batang" %} <span class="text-secondary">sejak pengukuran awal ({{ progres.batang_awal }} batang)</span>{% else %}<span class="text-secondary">Belum ada pembanding</span>{% endif %}</div>
+  </div></div></div>
 </div>
+
+<section id="growth-charts" class="card kpi-card mb-4" aria-labelledby="growth-charts-title">
+  <div class="card-body">
+    <h2 id="growth-charts-title" class="h5 mb-1">Grafik Pertumbuhan</h2>
+    <p class="small text-secondary">Sumbu X mengikuti tanggal pengukuran sebenarnya (jarak antar-titik sesuai selisih hari). Arahkan kursor atau ketuk titik untuk melihat nilai dan selisih kenaikan.</p>
+    {% if grafik_pertumbuhan %}
+    <div class="row g-4">
+      <div class="col-lg-6">
+        <div class="growth-chart-title mb-2"><span aria-hidden="true" style="color:#2e9e55">●</span> Tren Tinggi Tanaman <small>(cm)</small></div>
+        <div class="growth-chart-box"><canvas id="growth-chart-tinggi" role="img" aria-label="Grafik tren tinggi tanaman {{ pot.kode_pot }} dalam cm, {{ grafik_pertumbuhan|length }} pengukuran"></canvas></div>
+      </div>
+      <div class="col-lg-6">
+        <div class="growth-chart-title mb-2"><span aria-hidden="true" style="color:#2a78d6">●</span> Tren Jumlah Batang <small>(batang)</small></div>
+        <div class="growth-chart-box"><canvas id="growth-chart-batang" role="img" aria-label="Grafik tren jumlah batang {{ pot.kode_pot }}, {{ grafik_pertumbuhan|length }} pengukuran"></canvas></div>
+      </div>
+    </div>
+    <p id="growth-chart-fallback" class="alert alert-warning small mt-3 mb-0" hidden>Grafik tidak dapat dimuat karena library grafik lokal tidak tersedia. Seluruh data tetap tersedia pada tabel riwayat di bawah.</p>
+    <noscript><p class="alert alert-warning small mt-3 mb-0">Aktifkan JavaScript untuk melihat grafik. Seluruh data tetap tersedia pada tabel riwayat.</p></noscript>
+    {% else %}
+    <div id="growth-empty-state" class="text-center border rounded-4 p-4 bg-light">
+      <i class="bi bi-graph-up-arrow fs-2 text-success d-block mb-2" aria-hidden="true"></i>
+      <p class="fw-semibold mb-1">Belum ada data pengukuran untuk digrafikkan.</p>
+      <p class="small text-secondary mb-3">Catat tinggi tanaman dan jumlah batang pertama agar tren pertumbuhan {{ pot.kode_pot }} muncul di sini.</p>
+      <div class="d-flex flex-wrap justify-content-center gap-2">
+        <a href="#form-pertumbuhan" class="btn btn-sm btn-success">Tambah pengukuran</a>
+        <a href="{% url 'administrasi:input_massal_pertumbuhan' %}" class="btn btn-sm btn-outline-success">Input Massal Pertumbuhan</a>
+      </div>
+    </div>
+    {% endif %}
+  </div>
+</section>
+
 <div class="row g-4">
   <div class="col-lg-7"><section class="card border-0 shadow-sm mb-4"><div class="card-body"><h2 class="h5">Informasi Pot</h2>
     <dl class="row mb-0"><dt class="col-sm-5">Kode Pot</dt><dd class="col-sm-7">{{ pot.kode_pot }}</dd><dt class="col-sm-5">Jenis Tanaman</dt><dd class="col-sm-7">{{ pot.jenis_tanaman }}</dd><dt class="col-sm-5">Tanggal Tanam</dt><dd class="col-sm-7">{{ pot.tanggal_tanam|date:"d M Y" }}</dd><dt class="col-sm-5">Umur</dt><dd class="col-sm-7">{{ umur_hari }} hari</dd><dt class="col-sm-5">Fase Pertumbuhan</dt><dd class="col-sm-7">{{ pot.get_fase_pertumbuhan_display }}</dd><dt class="col-sm-5">Perangkat Terpasang</dt><dd class="col-sm-7">{{ pot.device_terpasang|default:"Belum dipasangi" }}</dd><dt class="col-sm-5">Keterangan</dt><dd class="col-sm-7">{{ pot.keterangan|default:"—" }}</dd></dl>
   </div></section></div>
-  <div class="col-lg-5"><section class="card border-0 shadow-sm mb-4"><div class="card-body"><h2 class="h5">Tambah Update Pertumbuhan</h2><p class="small text-secondary">Setiap simpan menambahkan catatan baru. Gunakan Edit pada tabel untuk koreksi.</p>
+  <div class="col-lg-5"><section id="form-pertumbuhan" class="card border-0 shadow-sm mb-4"><div class="card-body"><h2 class="h5">Tambah Update Pertumbuhan</h2><p class="small text-secondary">Setiap simpan menambahkan catatan baru. Gunakan Edit pada tabel untuk koreksi.</p>
     <form method="post" novalidate>{% include "administrasi/_pertumbuhan_fields.html" %}<button class="btn btn-success" type="submit">Simpan catatan baru</button></form>
   </div></section></div>
 </div>
-<section class="card border-0 shadow-sm"><div class="card-body d-flex flex-wrap justify-content-between gap-2"><div><h2 class="h5 mb-1">Riwayat Pertumbuhan</h2><span class="small text-secondary">Tanggal terbaru di atas; catatan pada tanggal yang sama diurutkan berdasarkan ID.</span></div><a href="{% url 'administrasi:api_pot_growth' pot.kode_pot %}" class="btn btn-sm btn-outline-success align-self-start">Lihat JSON</a></div>
-  <div class="table-responsive"><table class="table table-striped align-middle mb-0"><thead><tr><th>Tanggal</th><th>Tinggi Tanaman</th><th>Jumlah Batang</th><th>Aksi</th></tr></thead><tbody>
-  {% for catatan in riwayat %}<tr><td>{{ catatan.tanggal|date:"d M Y" }}</td><td>{{ catatan.tinggi_cm|floatformat:1 }} cm</td><td>{{ catatan.jumlah_batang }} batang</td><td class="text-nowrap"><a class="btn btn-sm btn-outline-primary" href="{% url 'administrasi:pertumbuhan_update' pot.kode_pot catatan.pk %}">Edit</a> <a class="btn btn-sm btn-outline-danger" href="{% url 'administrasi:pertumbuhan_delete' pot.kode_pot catatan.pk %}">Hapus</a></td></tr>{% empty %}<tr><td colspan="4" class="text-center text-secondary p-4">Belum ada catatan pertumbuhan.</td></tr>{% endfor %}
+
+<section id="riwayat" class="card border-0 shadow-sm"><div class="card-body d-flex flex-wrap justify-content-between gap-2"><div><h2 class="h5 mb-1">Riwayat Pertumbuhan</h2><span class="small text-secondary">Tanggal terbaru di atas; catatan pada tanggal yang sama diurutkan berdasarkan ID. Selisih dihitung terhadap catatan tepat sebelumnya secara kronologis.</span></div><a href="{% url 'administrasi:api_pot_growth' pot.kode_pot %}" class="btn btn-sm btn-outline-success align-self-start">Lihat JSON</a></div>
+  <div class="table-responsive"><table class="table table-striped align-middle mb-0"><thead><tr><th>Tanggal</th><th>Tinggi Tanaman</th><th>Selisih Tinggi</th><th>Jumlah Batang</th><th>Selisih Batang</th><th>Aksi</th></tr></thead><tbody>
+  {% for catatan in riwayat %}<tr><td>{{ catatan.tanggal|date:"d M Y" }}{% if catatan.delta_hari is not None %}<small class="d-block text-secondary">+{{ catatan.delta_hari }} hari dari sebelumnya</small>{% endif %}</td><td>{{ catatan.tinggi_cm|floatformat:1 }} cm</td><td>{% include "administrasi/_delta_badge.html" with value=catatan.delta_tinggi unit="cm" decimal=True %}</td><td>{{ catatan.jumlah_batang }} batang</td><td>{% include "administrasi/_delta_badge.html" with value=catatan.delta_batang unit="batang" %}</td><td class="text-nowrap"><a class="btn btn-sm btn-outline-primary" href="{% url 'administrasi:pertumbuhan_update' pot.kode_pot catatan.pk %}">Edit</a> <a class="btn btn-sm btn-outline-danger" href="{% url 'administrasi:pertumbuhan_delete' pot.kode_pot catatan.pk %}">Hapus</a></td></tr>{% empty %}<tr><td colspan="6" class="text-center text-secondary p-4">Belum ada catatan pertumbuhan.</td></tr>{% endfor %}
   </tbody></table></div>
+  {% if riwayat.paginator.num_pages > 1 %}
+  <div class="card-body d-flex flex-wrap justify-content-between align-items-center gap-2 border-top">
+    <span id="riwayat-page-info" class="small text-secondary">Menampilkan {{ riwayat.start_index }}–{{ riwayat.end_index }} dari {{ riwayat.paginator.count }} catatan · Halaman {{ riwayat.number }} dari {{ riwayat.paginator.num_pages }}</span>
+    <nav aria-label="Navigasi halaman riwayat pertumbuhan"><ul class="pagination pagination-sm mb-0">
+      {% if riwayat.has_previous %}<li class="page-item"><a class="page-link" href="?page={{ riwayat.previous_page_number }}#riwayat">Sebelumnya</a></li>{% else %}<li class="page-item disabled"><span class="page-link">Sebelumnya</span></li>{% endif %}
+      {% for number in riwayat.paginator.page_range %}<li class="page-item{% if number == riwayat.number %} active{% endif %}">{% if number == riwayat.number %}<span class="page-link" aria-current="page">{{ number }}</span>{% else %}<a class="page-link" href="?page={{ number }}#riwayat">{{ number }}</a>{% endif %}</li>{% endfor %}
+      {% if riwayat.has_next %}<li class="page-item"><a class="page-link" href="?page={{ riwayat.next_page_number }}#riwayat">Berikutnya</a></li>{% else %}<li class="page-item disabled"><span class="page-link">Berikutnya</span></li>{% endif %}
+    </ul></nav>
+  </div>
+  {% endif %}
 </section>
+{% endblock %}
+
+{% block extra_scripts %}
+{% if grafik_pertumbuhan %}
+{{ grafik_pertumbuhan|json_script:"growth-chart-data" }}
+<!-- Chart.js lokal yang sama dengan Dashboard (tanpa CDN) agar tetap tampil offline. -->
+<script src="{% static 'digitaltwin/vendor/chart.umd.js' %}"></script>
+<script>
+  (() => {
+    const points = JSON.parse(document.getElementById("growth-chart-data").textContent);
+    if (typeof Chart === "undefined") {
+      document.getElementById("growth-chart-fallback").hidden = false;
+      return;
+    }
+    const DAY = 86400000;
+    const MONTHS = ["Jan", "Feb", "Mar", "Apr", "Mei", "Jun", "Jul", "Agu", "Sep", "Okt", "Nov", "Des"];
+    // Tanggal sebagai hari UTC (tanpa jam) agar tidak bergeser zona waktu.
+    const dayNumber = (iso) => {
+      const [y, m, d] = iso.split("-").map(Number);
+      return Date.UTC(y, m - 1, d) / DAY;
+    };
+    const dayLabel = (value) => {
+      const date = new Date(Math.round(value) * DAY);
+      return `${String(date.getUTCDate()).padStart(2, "0")} ${MONTHS[date.getUTCMonth()]} ${date.getUTCFullYear()}`;
+    };
+    const signed = (value, digits) => {
+      const text = digits ? Number(value).toFixed(digits) : String(value);
+      return value > 0 ? `+${text}` : text;
+    };
+    const many = points.length > 60;
+    const xs = points.map((p) => dayNumber(p.tanggal));
+    const minX = Math.min(...xs);
+    const maxX = Math.max(...xs);
+    // 1 titik / semua di tanggal sama: beri rentang ±3 hari agar titik di tengah.
+    const pad = maxX === minX ? 3 : Math.max(1, Math.round((maxX - minX) * 0.03));
+
+    const buildChart = (canvasId, key, unit, color, digits) => {
+      const values = points.map((p) => p[key]);
+      const deltaKey = key === "tinggi_cm" ? "delta_tinggi" : "delta_batang";
+      new Chart(document.getElementById(canvasId), {
+        type: "line",
+        data: {
+          datasets: [{
+            label: unit === "cm" ? "Tinggi (cm)" : "Jumlah batang",
+            data: points.map((p, i) => ({ x: xs[i], y: values[i] })),
+            borderColor: color,
+            backgroundColor: color,
+            borderWidth: 2,
+            pointRadius: many ? 0 : 4,
+            pointHoverRadius: 6,
+            pointHitRadius: 8,
+            tension: 0.25,
+            stepped: false,
+          }],
+        },
+        options: {
+          responsive: true,
+          maintainAspectRatio: false,
+          animation: false,
+          parsing: false,
+          normalized: true,
+          interaction: { mode: "nearest", axis: "x", intersect: false },
+          plugins: {
+            legend: { display: true, labels: { boxWidth: 12 } },
+            tooltip: {
+              callbacks: {
+                title: (items) => points[items[0].dataIndex].label,
+                label: (item) => {
+                  const value = digits ? Number(item.parsed.y).toFixed(digits) : item.parsed.y;
+                  return ` ${unit === "cm" ? "Tinggi" : "Jumlah batang"}: ${value} ${unit}`;
+                },
+                afterLabel: (item) => {
+                  const point = points[item.dataIndex];
+                  const delta = point[deltaKey];
+                  if (delta === null) return " Pengukuran pertama (belum ada pembanding)";
+                  return ` Selisih: ${signed(delta, digits)} ${unit} dalam ${point.delta_hari} hari`;
+                },
+              },
+            },
+          },
+          scales: {
+            x: {
+              type: "linear",
+              min: minX - pad,
+              max: maxX + pad,
+              title: { display: true, text: "Tanggal pengukuran" },
+              ticks: { callback: dayLabel, maxRotation: 0, autoSkip: true, maxTicksLimit: 7, precision: 0 },
+              grid: { display: false },
+            },
+            y: {
+              beginAtZero: true,
+              grace: "10%",
+              title: { display: true, text: unit },
+              ticks: unit === "batang" ? { precision: 0 } : {},
+            },
+          },
+        },
+      });
+    };
+
+    buildChart("growth-chart-tinggi", "tinggi_cm", "cm", "#2e9e55", 1);
+    buildChart("growth-chart-batang", "jumlah_batang", "batang", "#2a78d6", 0);
+  })();
+</script>
+{% endif %}
 {% endblock %}

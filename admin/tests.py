@@ -1758,3 +1758,192 @@ class BulkGrowthInputTests(AdminTestCase):
         self.assertEqual(client.post(self.URL, {"tanggal": self.DAY, "tinggi_cm::POT-1": "1",
                                                  "jumlah_batang::POT-1": "1"}).status_code, 403)
         self.assertFalse(PertumbuhanPot.objects.exists())
+
+
+class PotGrowthChartTests(AdminTestCase):
+    """Detail pot: grafik pertumbuhan, selisih kenaikan (delta), KPI, dan pagination riwayat."""
+
+    # (tinggi_cm, jumlah_batang) kronologis naik; mencakup naik, tetap, dan turun.
+    SERIES = [
+        (10.0, 2), (12.5, 3), (12.5, 3), (11.5, 2), (15.0, 4), (20.3, 4), (20.3, 5), (25.0, 5),
+        (24.9, 4), (30.0, 6), (31.1, 6), (33.0, 7), (33.0, 7), (32.0, 7), (40.0, 8), (41.5, 8), (45.0, 9),
+    ]
+
+    def setUp(self):
+        self.pot = Pot.objects.create(
+            kode_pot="POT-7", jenis_tanaman="Hanjeli", tanggal_tanam=date(2026, 10, 25),
+            fase_pertumbuhan="Vegetatif",
+        )
+        self.url = reverse("administrasi:pot_detail", args=[self.pot.pk])
+
+    def day(self, index):
+        # Dua catatan terakhir sengaja di tanggal yang sama: urutan memakai ID.
+        return date(2026, 11, 1) + timedelta(days=7 * min(index, len(self.SERIES) - 2))
+
+    def create_series(self):
+        # Disimpan acak (kecuali pasangan bertanggal sama) agar urutan bukan dari ID semata.
+        order = [15, 16] + list(range(14, -1, -1))
+        created = {}
+        for index in order:
+            tinggi, batang = self.SERIES[index]
+            created[index] = PertumbuhanPot.objects.create(
+                pot=self.pot, tanggal=self.day(index), tinggi_cm=tinggi, jumlah_batang=batang,
+            )
+        return [created[index] for index in range(len(self.SERIES))]
+
+    def chart_points(self, response):
+        html = response.content.decode()
+        start = html.index('<script id="growth-chart-data" type="application/json">') + len(
+            '<script id="growth-chart-data" type="application/json">')
+        return json.loads(html[start:html.index("</script>", start)])
+
+    def test_zero_measurements_show_empty_state_without_chart(self):
+        response = self.client.get(self.url)
+        self.assertEqual(response.status_code, 200)
+        self.assertIsNone(response.context["progres"])
+        self.assertEqual(response.context["grafik_pertumbuhan"], [])
+        self.assertIsNone(response.context["terkini"])
+        self.assertContains(response, 'id="growth-empty-state"')
+        self.assertContains(response, "Belum ada data pengukuran untuk digrafikkan.")
+        self.assertContains(response, 'href="/sensor/pot/input-massal/"')
+        self.assertContains(response, 'href="#form-pertumbuhan"')
+        self.assertContains(response, "Belum ada catatan pertumbuhan.")
+        self.assertContains(response, "0 catatan")
+        html = response.content.decode()
+        self.assertNotIn("growth-chart-data", html)
+        self.assertNotIn("chart.umd.js", html)
+        for css in ("delta-up", "delta-flat", "delta-down"):
+            self.assertNotIn(f'class="delta-badge {css}"', html)
+
+    def test_single_measurement_has_one_point_and_no_delta(self):
+        entry = PertumbuhanPot.objects.create(pot=self.pot, tanggal="2026-11-08", tinggi_cm=12.5, jumlah_batang=3)
+        response = self.client.get(self.url)
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.context["grafik_pertumbuhan"], [{
+            "tanggal": "2026-11-08", "label": "08 Nov 2026", "hari_ke": 14,
+            "tinggi_cm": 12.5, "jumlah_batang": 3,
+            "delta_tinggi": None, "delta_batang": None, "delta_hari": None,
+        }])
+        self.assertEqual(self.chart_points(response), response.context["grafik_pertumbuhan"])
+        row = list(response.context["riwayat"])[0]
+        self.assertEqual(row.pk, entry.pk)
+        self.assertIsNone(row.delta_tinggi)
+        self.assertIsNone(row.delta_batang)
+        progres = response.context["progres"]
+        self.assertEqual(progres["total_pengukuran"], 1)
+        self.assertIsNone(progres["kenaikan_tinggi_total"])
+        self.assertIsNone(progres["kenaikan_tinggi_terakhir"])
+        self.assertIsNone(progres["selisih_batang_total"])
+        self.assertContains(response, 'class="delta-badge delta-none"')
+        self.assertContains(response, "Butuh minimal 2 pengukuran")
+        self.assertContains(response, 'id="growth-chart-tinggi"')
+        self.assertContains(response, 'id="growth-chart-batang"')
+        self.assertNotContains(response, 'id="riwayat-page-info"')  # satu halaman saja
+        # Chart.js lokal (tanpa CDN) harus benar-benar tersedia di static files.
+        from django.contrib.staticfiles import finders
+        self.assertContains(response, '/static/digitaltwin/vendor/chart.umd.js')
+        self.assertIsNotNone(finders.find("digitaltwin/vendor/chart.umd.js"))
+        self.assertNotIn("cdn.jsdelivr.net/npm/chart", response.content.decode())
+
+    def test_many_measurements_deltas_progress_and_pagination(self):
+        entries = self.create_series()
+        expected = []
+        previous = None
+        for (tinggi, batang), entry in zip(self.SERIES, entries):
+            expected.append((
+                entry.pk,
+                None if previous is None else round(tinggi - previous[0], 1),
+                None if previous is None else batang - previous[1],
+            ))
+            previous = (tinggi, batang)
+        # Kasus khusus yang harus terwakili: naik, tetap, turun.
+        self.assertEqual(expected[1][1:], (2.5, 1))
+        self.assertEqual(expected[2][1:], (0.0, 0))
+        self.assertEqual(expected[3][1:], (-1.0, -1))
+        self.assertEqual(expected[8][1:], (-0.1, -1))
+
+        first = self.client.get(self.url, {"page": 1})
+        second = self.client.get(self.url, {"page": 2})
+        for response in (first, second):
+            self.assertEqual(response.status_code, 200)
+        page_rows = list(first.context["riwayat"]) + list(second.context["riwayat"])
+        # Tabel: terbaru di atas, 10 + 7 baris, delta tetap kronologis naik.
+        self.assertEqual([row.pk for row in first.context["riwayat"]], [e.pk for e in reversed(entries)][:10])
+        self.assertEqual(len(second.context["riwayat"]), 7)
+        self.assertEqual(
+            [(row.pk, row.delta_tinggi, row.delta_batang) for row in page_rows],
+            list(reversed(expected)),
+        )
+        self.assertEqual(first.context["riwayat"].paginator.num_pages, 2)
+        self.assertContains(first, 'href="?page=2#riwayat"')
+        self.assertContains(second, "Menampilkan 11–17 dari 17 catatan · Halaman 2 dari 2")
+        self.assertContains(first, "+3.5 cm")
+        for css in ("delta-up", "delta-flat", "delta-down"):
+            self.assertContains(first, f'class="delta-badge {css}"')
+        self.assertContains(second, 'class="delta-badge delta-none"')  # catatan paling awal
+        # Jeda hari ikut dihitung; dua catatan bertanggal sama berjarak 0 hari.
+        self.assertEqual(first.context["riwayat"][0].delta_hari, 0)
+        self.assertEqual(first.context["riwayat"][1].delta_hari, 7)
+
+        # Grafik selalu utuh & kronologis, di halaman mana pun.
+        for response in (first, second):
+            points = self.chart_points(response)
+            self.assertEqual(points, response.context["grafik_pertumbuhan"])
+            self.assertEqual(len(points), 17)
+            self.assertEqual([p["tinggi_cm"] for p in points], [t for t, _ in self.SERIES])
+            self.assertEqual([(p["delta_tinggi"], p["delta_batang"]) for p in points], [e[1:] for e in expected])
+            self.assertEqual([p["tanggal"] for p in points], sorted(p["tanggal"] for p in points))
+        self.assertEqual(self.chart_points(first)[0]["label"], "01 Nov 2026")
+        self.assertEqual(self.chart_points(first)[4]["label"], "29 Nov 2026")
+
+        progres = first.context["progres"]
+        self.assertEqual(progres["total_pengukuran"], 17)
+        self.assertEqual(progres["tinggi_terakhir"], 45.0)
+        self.assertEqual(progres["kenaikan_tinggi_total"], 35.0)
+        self.assertEqual(progres["kenaikan_tinggi_terakhir"], 3.5)
+        self.assertEqual(progres["batang_terakhir"], 9)
+        self.assertEqual(progres["selisih_batang_total"], 7)
+        self.assertEqual(progres["selisih_batang_terakhir"], 1)
+        self.assertEqual(progres["rentang_hari"], 7 * 15)
+        self.assertEqual(first.context["terkini"].pk, entries[-1].pk)
+        self.assertContains(first, "+35.0 cm")
+        self.assertContains(first, "+7 batang")
+
+        # Parameter page tidak valid aman (tanpa 500).
+        for page, number in (("abc", 1), ("999", 2), ("-3", 2), ("", 1)):
+            with self.subTest(page=page):
+                response = self.client.get(self.url, {"page": page})
+                self.assertEqual(response.status_code, 200)
+                self.assertEqual(response.context["riwayat"].number, number)
+
+    def test_existing_growth_form_still_validates_and_saves_with_pagination(self):
+        self.create_series()
+        response = self.client.post(self.url, {"tanggal": "2026-10-01", "tinggi_cm": -1, "jumlah_batang": 0})
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(set(response.context["form"].errors), {"tanggal", "tinggi_cm", "jumlah_batang"})
+        self.assertEqual(len(response.context["grafik_pertumbuhan"]), 17)
+        self.assertRedirects(self.client.post(self.url, {"tanggal": "2027-03-01", "tinggi_cm": 47.5,
+                                                         "jumlah_batang": 9}), self.url)
+        page = self.client.get(self.url)
+        newest = page.context["riwayat"][0]
+        self.assertEqual((newest.tinggi_cm, newest.delta_tinggi, newest.delta_batang), (47.5, 2.5, 0))
+        self.assertEqual(page.context["progres"]["total_pengukuran"], 18)
+
+    def test_chart_json_and_page_are_safe_with_special_characters(self):
+        payload = "</script><script>alert('xss')</script>&\"'"
+        pot = Pot.objects.create(
+            kode_pot="POT-X", jenis_tanaman=payload, keterangan=payload,
+            tanggal_tanam=date(2026, 10, 25), fase_pertumbuhan="Bibit",
+        )
+        PertumbuhanPot.objects.create(pot=pot, tanggal="2026-11-01", tinggi_cm=5, jumlah_batang=1)
+        PertumbuhanPot.objects.create(pot=pot, tanggal="2026-11-08", tinggi_cm=4.5, jumlah_batang=1)
+        response = self.client.get(reverse("administrasi:pot_detail", args=[pot.pk]))
+        self.assertEqual(response.status_code, 200)
+        html = response.content.decode()
+        self.assertNotIn("<script>alert('xss')</script>", html)
+        self.assertIn("&lt;/script&gt;&lt;script&gt;alert(&#x27;xss&#x27;)&lt;/script&gt;", html)
+        points = self.chart_points(response)
+        self.assertEqual([p["delta_tinggi"] for p in points], [None, -0.5])
+        # json_script meng-escape <, >, & sehingga isi data tidak bisa menutup tag script.
+        data_block = html.split('<script id="growth-chart-data" type="application/json">', 1)[1].split("</script>", 1)[0]
+        self.assertNotIn("<", data_block)

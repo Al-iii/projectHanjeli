@@ -709,11 +709,81 @@ def pot_detail(request, kode_pot):
         entry.pot = pot
         entry.save()
         return redirect("administrasi:pot_detail", kode_pot=pot.pk)
-    history = pot.riwayat_pertumbuhan.order_by("-tanggal", "-id")
+    # Satu query, kronologis naik: dasar delta, KPI, dan grafik.
+    chronological = _with_growth_deltas(pot.riwayat_pertumbuhan.order_by("tanggal", "id"))
+    # Tabel: terbaru di atas, delta tetap hasil perhitungan kronologis naik.
+    newest_first = chronological[::-1]
+    riwayat = Paginator(newest_first, GROWTH_HISTORY_PAGE_SIZE).get_page(request.GET.get("page"))
     return render(request, "administrasi/pot_detail.html", {
         "pot": pot, "umur_hari": _pot_metadata(pot)["umur_hari"],
-        "form": form, "riwayat": history, "terkini": history.first(),
+        "form": form, "riwayat": riwayat, "terkini": newest_first[0] if newest_first else None,
+        "progres": _growth_progress(chronological),
+        "grafik_pertumbuhan": [
+            {
+                "tanggal": row.tanggal.isoformat(),
+                "label": _tanggal_id(row.tanggal),
+                "hari_ke": (row.tanggal - pot.tanggal_tanam).days if pot.tanggal_tanam else None,
+                "tinggi_cm": row.tinggi_cm,
+                "jumlah_batang": row.jumlah_batang,
+                "delta_tinggi": row.delta_tinggi,
+                "delta_batang": row.delta_batang,
+                "delta_hari": row.delta_hari,
+            }
+            for row in chronological
+        ],
     })
+
+
+GROWTH_HISTORY_PAGE_SIZE = 10
+BULAN_SINGKAT_ID = ("Jan", "Feb", "Mar", "Apr", "Mei", "Jun", "Jul", "Agu", "Sep", "Okt", "Nov", "Des")
+
+
+def _tanggal_id(value):
+    """Label tanggal Indonesia, mis. 21 Des 2026 (tidak bergantung LANGUAGE_CODE)."""
+    return f"{value.day:02d} {BULAN_SINGKAT_ID[value.month - 1]} {value.year}"
+
+
+def _round_delta(value):
+    """Bulatkan ke 1 desimal (presisi tampilan tinggi) tanpa menghasilkan -0.0."""
+    return round(value, 1) + 0.0
+
+
+def _with_growth_deltas(history):
+    """
+    Lampirkan selisih terhadap pengukuran TEPAT sebelumnya (urutan tanggal, id naik).
+    Pengukuran pertama: delta None. Mengembalikan list kronologis naik.
+    """
+    rows = list(history)
+    previous = None
+    for row in rows:
+        row.delta_tinggi = _round_delta(row.tinggi_cm - previous.tinggi_cm) if previous else None
+        row.delta_batang = row.jumlah_batang - previous.jumlah_batang if previous else None
+        row.delta_hari = (row.tanggal - previous.tanggal).days if previous else None
+        previous = row
+    return rows
+
+
+def _growth_progress(chronological):
+    """KPI singkat dari riwayat kronologis naik (None bila tidak ada pembanding)."""
+    if not chronological:
+        return None
+    first, last = chronological[0], chronological[-1]
+    multiple = len(chronological) > 1
+    return {
+        "total_pengukuran": len(chronological),
+        "tinggi_awal": first.tinggi_cm,
+        "tinggi_terakhir": last.tinggi_cm,
+        "kenaikan_tinggi_total": _round_delta(last.tinggi_cm - first.tinggi_cm) if multiple else None,
+        "kenaikan_tinggi_terakhir": last.delta_tinggi,
+        "batang_awal": first.jumlah_batang,
+        "batang_terakhir": last.jumlah_batang,
+        "selisih_batang_total": last.jumlah_batang - first.jumlah_batang if multiple else None,
+        "selisih_batang_terakhir": last.delta_batang,
+        "tanggal_awal": first.tanggal,
+        "tanggal_terakhir": last.tanggal,
+        "rentang_hari": (last.tanggal - first.tanggal).days,
+        "selisih_hari_terakhir": last.delta_hari,
+    }
 
 
 @require_http_methods(["GET", "POST"])
