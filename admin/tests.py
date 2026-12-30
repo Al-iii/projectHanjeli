@@ -2,21 +2,24 @@ import io
 from openpyxl import load_workbook
 import json
 from datetime import date, datetime, timedelta, timezone as datetime_timezone
+import re
 from importlib import import_module
 from types import SimpleNamespace
 from unittest.mock import patch
 from zoneinfo import ZoneInfo
 
+from django.contrib.auth.models import User
 from django.db import IntegrityError, connection
 from django.db.migrations.executor import MigrationExecutor
 from django.test import Client, SimpleTestCase, TestCase, TransactionTestCase
 from django.urls import resolve, reverse
-from django.utils import dateformat, timezone
+from django.utils import timezone
 
 from mqtt_receiver.models import Telemetry
 
 from .models import DataSoil, DataWeather, Device, Pot, PertumbuhanPot
 from .forms import PotForm, PertumbuhanPotForm
+from .templatetags.format_id import angka_id, delta_id, desimal_id, tgl_id, tgl_id_panjang, waktu_id
 from .views import klasifikasi_status_tanah, natural_pot_sort_key
 
 WIB = ZoneInfo("Asia/Jakarta")
@@ -71,10 +74,17 @@ class AdminTestCase(TestCase):
     def setUpTestData(cls):
         # Isolasi fixture dari seed migrasi, hanya di database test Django.
         Pot.objects.all().delete()
+        cls.staff_user = User.objects.create_user("staf-uji", is_staff=True)
+
+    def setUp(self):
+        # /sensor/* mewajibkan login; aturan akses diuji di AccessControlTests.
+        super().setUp()
+        self.client.force_login(self.staff_user)
 
 
 class SensorMonitoringTests(AdminTestCase):
     def setUp(self):
+        super().setUp()
         self.device = Device.objects.create(device_id="TEST-SENSOR", status_koneksi="online")
         self.pot = Pot.objects.create(
             kode_pot="POT-TEST", jenis_tanaman="Hanjeli", tanggal_tanam="2026-11-24",
@@ -370,7 +380,7 @@ class WateringAlertTests(AdminTestCase):
         banner_tag = page.content.decode().split('id="watering-alert-banner"', 1)[1].split(">", 1)[0]
         self.assertEqual(" hidden" in banner_tag, not bool(expected))
         for alert in expected:
-            self.assertContains(page, f'{alert["device_id"]} — Channel {alert["channel"]} (ADC: {alert["adc"]}) — Kering')
+            self.assertContains(page, f'{alert["device_id"]} — Channel {alert["channel"]} (ADC: {angka_id(alert["adc"])}) — Kering')
         return payload
 
     def test_collects_each_dry_channel_from_online_and_offline_devices(self):
@@ -448,6 +458,7 @@ class WateringAlertTests(AdminTestCase):
 
 class DeviceCrudTests(AdminTestCase):
     def setUp(self):
+        super().setUp()
         self.device = Device.objects.create(device_id="TEST-DEVICE")
         self.edit_url = reverse("administrasi:device_update", args=[self.device.pk])
         self.delete_url = reverse("administrasi:device_delete", args=[self.device.pk])
@@ -507,6 +518,7 @@ class DeviceCrudTests(AdminTestCase):
 
     def test_csrf_required_for_all_device_writes(self):
         client = Client(enforce_csrf_checks=True)
+        client.force_login(self.staff_user)
         for url in (reverse("administrasi:device_create"), self.edit_url, self.delete_url):
             with self.subTest(url=url):
                 page = client.get(url)
@@ -537,7 +549,7 @@ class DeviceCrudTests(AdminTestCase):
         payload = self.client.get("/sensor/data/").json()
         device, empty = payload["devices"]
         self.assertEqual(device["last_seen"], "2026-11-25T10:56:49+07:00")
-        self.assertEqual(device["last_seen_label"], "25/11/2026 10:56:49 WIB")
+        self.assertEqual(device["last_seen_label"], "25 Nov 2026 10:56:49 WIB")
         self.assertEqual(device["edit_url"], self.edit_url)
         self.assertEqual(device["delete_url"], self.delete_url)
         self.assertIsNone(empty["last_seen"])
@@ -641,7 +653,7 @@ class PotCodeValidationTests(AdminTestCase):
         url = reverse("administrasi:pot_update", args=[pot.pk])
         for code in ("POT-1", "POT-NEW"):
             response = self.client.post(url, {**self.data(code), "tanggal_tanam": "2026-12-02"})
-            self.assertContains(response, "Tanggal tanam tidak boleh melewati tanggal pengukuran paling awal (2026-12-01).")
+            self.assertContains(response, "Tanggal tanam tidak boleh melewati tanggal pengukuran paling awal (01 Des 2026).")
             self.assertIn("tanggal_tanam", response.context["form"].errors)
         pot.refresh_from_db()
         self.assertEqual(pot.tanggal_tanam, date(2026, 11, 24))
@@ -750,6 +762,7 @@ class PotCodeValidationTests(AdminTestCase):
 
 class PotGrowthTests(AdminTestCase):
     def setUp(self):
+        super().setUp()
         self.pot = Pot.objects.create(
             kode_pot="POT 1", jenis_tanaman="Hanjeli", tanggal_tanam=date(2026, 10, 21),
             fase_pertumbuhan="Bibit", keterangan="Tanaman uji",
@@ -770,7 +783,7 @@ class PotGrowthTests(AdminTestCase):
         for url in (self.detail_url, edit_url):
             with self.subTest(url=url):
                 response = self.client.post(url, data)
-                self.assertContains(response, "Tanggal pengukuran tidak boleh lebih awal dari tanggal tanam pot (2026-10-21).")
+                self.assertContains(response, "Tanggal pengukuran tidak boleh lebih awal dari tanggal tanam pot (21 Okt 2026).")
                 self.assertIn("tanggal", response.context["form"].errors)
                 self.assertEqual(response.context["form"].pot.pk, self.pot.pk)
         self.assertEqual(list(self.pot.riwayat_pertumbuhan.values()), before)
@@ -808,7 +821,7 @@ class PotGrowthTests(AdminTestCase):
         page = self.client.get(self.detail_url)
         self.assertEqual(list(page.context["riwayat"]), list(reversed(entries)))
         self.assertEqual(page.context["terkini"].pk, entries[-1].pk)
-        self.assertContains(page, "34.0 cm")
+        self.assertContains(page, "34,0 cm")
         self.assertEqual(page.context["form"]["tanggal"].value(), timezone.localdate())
 
     def test_invalid_values_never_create_or_overwrite_entries(self):
@@ -867,6 +880,7 @@ class PotGrowthTests(AdminTestCase):
     def test_growth_writes_require_csrf_and_get_has_no_side_effects(self):
         entry = self.entry()
         csrf_client = Client(enforce_csrf_checks=True)
+        csrf_client.force_login(self.staff_user)
         urls = [self.detail_url] + [reverse("administrasi:" + name, args=[self.pot.pk, entry.pk])
                                    for name in ("pertumbuhan_update", "pertumbuhan_delete")]
         for url in urls:
@@ -887,7 +901,7 @@ class PotGrowthTests(AdminTestCase):
         page = self.client.get("/sensor/pot/")
         expected = ["POT 1", "POT-2", "POT-10", "POT-11"]
         self.assertEqual([pot.pk for pot in page.context["pots"]], expected)
-        self.assertContains(page, "34.0 cm")
+        self.assertContains(page, "34,0 cm")
         self.assertContains(page, "6 batang")
         self.assertContains(page, f'href="{self.detail_url}"', count=2)
         payload = self.client.get("/sensor/api/pots/").json()["pots"]
@@ -987,6 +1001,7 @@ class PotGrowthTests(AdminTestCase):
 
 class PotGrowthSeedTests(AdminTestCase):
     def setUp(self):
+        super().setUp()
         self.migration = import_module("admin.migrations.0007_seed_pertumbuhan_pot")
         self.apps = MigrationExecutor(connection).loader.project_state([
             ("administrasi", "0007_seed_pertumbuhan_pot"),
@@ -1026,6 +1041,7 @@ class PotGrowthSeedTests(AdminTestCase):
 
 class DiversePotSeedTests(AdminTestCase):
     def setUp(self):
+        super().setUp()
         self.migration = import_module("admin.migrations.0008_seed_variasi_25_pot")
         self.apps = MigrationExecutor(connection).loader.project_state([
             ("administrasi", "0008_seed_variasi_25_pot"),
@@ -1158,7 +1174,7 @@ class ExcelExportTests(AdminTestCase):
             self.pot(code, device_terpasang=device)
         for day, height, stems in (("2026-11-04", 33, 5), ("2026-10-28", 20, 3), ("2026-11-04", 34, 6)):
             PertumbuhanPot.objects.create(pot_id="POT-1", tanggal=day, tinggi_cm=height, jumlah_batang=stems)
-        with self.assertNumQueries(1):
+        with self.assertNumQueries(3):  # sesi + user login + 1 query data
             rows = self.download("/sensor/pot/export-csv/", filename="rekap_semua_pot")
         self.assertEqual(rows[0], self.POT_HEADER)
         self.assertEqual([row[1] for row in rows[1:]], ["POT-1", "POT-2", "POT-10", "POT-25"])
@@ -1181,7 +1197,7 @@ class ExcelExportTests(AdminTestCase):
             PertumbuhanPot.objects.create(pot_id=code, tanggal=day, tinggi_cm=height, jumlah_batang=3)
         rows = self.download("/sensor/pot/POT-1/export-csv/", filename="riwayat_pertumbuhan_POT-1")
         self.assertEqual(rows[0], self.GROWTH_HEADER)
-        self.assertIn("Tanggal tanam: 21/10/2026", self.sheet["A2"].value)
+        self.assertIn("Tanggal tanam: 21 Okt 2026", self.sheet["A2"].value)
         self.assertEqual(rows[1:], [
             [1, "POT-1", "Hanjeli", datetime(2026, 10, 21), "Bibit", datetime(2026, 10, 28), 7, 20, 3],
             [2, "POT-1", "Hanjeli", datetime(2026, 10, 21), "Bibit", datetime(2026, 11, 4), 14, 33, 3],
@@ -1263,7 +1279,7 @@ class ExcelExportTests(AdminTestCase):
             make_reading(label, channels, moment)
         query = {"status": "Kering", "start_date": "2026-12-01", "end_date": "2026-12-10"}
         rows = self.download("/sensor/export-csv/", query, filename="rekap_data_sensor")
-        self.assertIn("Filter: Kondisi=Kering | Tanggal=2026-12-01 s.d. 2026-12-10", self.sheet["A2"].value)
+        self.assertIn("Filter: Kondisi=Kering | Tanggal=01 Des 2026 s.d. 10 Des 2026", self.sheet["A2"].value)
         self.assertEqual([row[2] for row in rows[1:]], ["DRY-LAST", "DRY-FIRST"])
         self.assertEqual(rows[1][1], datetime(2026, 12, 10, 23, 59, 59))
         self.assertEqual(rows[1][5:], [100, "Basah", "-", "-", 2501, "Kering"])
@@ -1277,9 +1293,9 @@ class ExcelExportTests(AdminTestCase):
         self.assertContains(html, 'href="/sensor/export-csv/?status=Kering&amp;start_date=2026-12-01&amp;end_date=2026-12-10"')
         # Sebagian rentang & tanggal tidak valid tercermin di ringkasan.
         self.download("/sensor/export-csv/", {"start_date": "2026-12-05"})
-        self.assertIn("Filter: Kondisi=Semua Kondisi | Tanggal=sejak 2026-12-05", self.sheet["A2"].value)
+        self.assertIn("Filter: Kondisi=Semua Kondisi | Tanggal=sejak 05 Des 2026", self.sheet["A2"].value)
         self.download("/sensor/export-csv/", {"end_date": "2026-12-05", "start_date": "invalid"})
-        self.assertIn("Tanggal=s.d. 2026-12-05", self.sheet["A2"].value)
+        self.assertIn("Tanggal=s.d. 05 Des 2026", self.sheet["A2"].value)
 
     def test_missing_invalid_and_offline_channel_history_is_blank(self):
         for payload in ({}, [], "invalid", {"soil": []}, {"soil": {"nodes": "invalid"}},
@@ -1526,7 +1542,7 @@ class HourlyTelemetryStorageTests(AdminTestCase):
         self.assertEqual(page.status_code, 200)
         self.assertEqual(page.context["total_count"], 24)
         self.assertContains(page, "Menampilkan 1–10 dari 24 pembacaan")
-        self.assertContains(page, "Channel 17 (ADC: 3000)")
+        self.assertContains(page, "Channel 17 (ADC: 3.000)")
 
         response = self.client.get("/sensor/export-csv/")
         self.assertEqual(response.status_code, 200)
@@ -1551,6 +1567,7 @@ class BulkGrowthInputTests(AdminTestCase):
     DAY = "2026-12-21"
 
     def setUp(self):
+        super().setUp()
         # Dibuat acak agar urutan alami benar-benar diuji.
         numbers = list(range(1, 26))
         for number in numbers[::2] + numbers[1::2]:
@@ -1575,7 +1592,7 @@ class BulkGrowthInputTests(AdminTestCase):
         PertumbuhanPot.objects.create(pot_id="POT-2", tanggal="2026-11-20", tinggi_cm=15, jumlah_batang=3)
         self.assertEqual(resolve(self.URL).url_name, "input_massal_pertumbuhan")
         self.assertEqual(reverse("administrasi:input_massal_pertumbuhan"), self.URL)
-        with self.assertNumQueries(1):
+        with self.assertNumQueries(3):  # sesi + user login + 1 query data
             response = self.client.get(self.URL)
         self.assertEqual(response.status_code, 200)
         codes = [row["pot"].pk for row in response.context["rows"]]
@@ -1587,7 +1604,7 @@ class BulkGrowthInputTests(AdminTestCase):
         self.assertEqual(response.context["tanggal"], today)
         self.assertContains(response, f'name="tanggal" value="{today}"')
         # Referensi = pengukuran tanggal terbaru (bukan yang terakhir dibuat).
-        self.assertContains(response, f'{dateformat.format(date(2026, 12, 1), "d M Y")} · 21.5 cm · 4 batang')
+        self.assertContains(response, "01 Des 2026 · 21,5 cm · 4 batang")
         self.assertContains(response, "Belum ada pengukuran")
         for text in ("Tanggal Pengukuran", "Kode Pot", "Pengukuran Terakhir (Referensi)", "Tinggi (cm)",
                      "Jumlah Batang", "Simpan Semua Pengukuran", "Kosongkan Isian", "Kembali ke Kelola Pot",
@@ -1619,8 +1636,8 @@ class BulkGrowthInputTests(AdminTestCase):
             self.assertEqual(row.tinggi_cm, 10 + n + 0.5)
             self.assertEqual(row.jumlah_batang, n % 7 + 1)
         page = self.client.get("/sensor/pot/")
-        self.assertContains(page, "Berhasil menyimpan pengukuran 25 pot untuk tanggal 21/12/2026.")
-        self.assertContains(page, "35.5 cm")  # POT-25 kini memakai tinggi terbaru
+        self.assertContains(page, "Berhasil menyimpan pengukuran 25 pot untuk tanggal 21 Des 2026.")
+        self.assertContains(page, "35,5 cm")  # POT-25 kini memakai tinggi terbaru
 
     def test_blank_rows_are_skipped_and_only_filled_rows_saved(self):
         rows = {f"POT-{n}": ("", "") for n in range(1, 26)}
@@ -1676,7 +1693,7 @@ class BulkGrowthInputTests(AdminTestCase):
         response = self.post_rows({"POT-1": ("10", "2"), "POT-4": ("10", "2")})
         self.assertEqual(response.status_code, 200)
         self.assertEqual(self.row_errors(response), {"POT-4": [
-            "Tanggal pengukuran tidak boleh lebih awal dari tanggal tanam pot (2026-12-25)."
+            "Tanggal pengukuran tidak boleh lebih awal dari tanggal tanam pot (25 Des 2026)."
         ]})
         self.assertFalse(PertumbuhanPot.objects.exists())
 
@@ -1705,7 +1722,7 @@ class BulkGrowthInputTests(AdminTestCase):
         response = self.post_rows({"POT-5": ("99", "9"), "POT-6": ("20", "3")})
         self.assertEqual(response.status_code, 200)
         self.assertEqual(self.row_errors(response), {"POT-5": [
-            "Pengukuran POT-5 untuk tanggal 2026-12-21 sudah ada. Ubah data tersebut lewat halaman detail pot."
+            "Pengukuran POT-5 untuk tanggal 21 Des 2026 sudah ada. Ubah data tersebut lewat halaman detail pot."
         ]})
         self.assertContains(response, 'href="/sensor/pot/POT-5/"')
         self.assertContains(response, "Buka detail POT-5 untuk mengedit")
@@ -1755,6 +1772,7 @@ class BulkGrowthInputTests(AdminTestCase):
 
     def test_bulk_input_requires_csrf(self):
         client = Client(enforce_csrf_checks=True)
+        client.force_login(self.staff_user)
         self.assertEqual(client.post(self.URL, {"tanggal": self.DAY, "tinggi_cm::POT-1": "1",
                                                  "jumlah_batang::POT-1": "1"}).status_code, 403)
         self.assertFalse(PertumbuhanPot.objects.exists())
@@ -1770,6 +1788,7 @@ class PotGrowthChartTests(AdminTestCase):
     ]
 
     def setUp(self):
+        super().setUp()
         self.pot = Pot.objects.create(
             kode_pot="POT-7", jenis_tanaman="Hanjeli", tanggal_tanam=date(2026, 10, 25),
             fase_pertumbuhan="Vegetatif",
@@ -1877,7 +1896,7 @@ class PotGrowthChartTests(AdminTestCase):
         self.assertEqual(first.context["riwayat"].paginator.num_pages, 2)
         self.assertContains(first, 'href="?page=2#riwayat"')
         self.assertContains(second, "Menampilkan 11–17 dari 17 catatan · Halaman 2 dari 2")
-        self.assertContains(first, "+3.5 cm")
+        self.assertContains(first, "+3,5 cm")
         for css in ("delta-up", "delta-flat", "delta-down"):
             self.assertContains(first, f'class="delta-badge {css}"')
         self.assertContains(second, 'class="delta-badge delta-none"')  # catatan paling awal
@@ -1906,7 +1925,7 @@ class PotGrowthChartTests(AdminTestCase):
         self.assertEqual(progres["selisih_batang_terakhir"], 1)
         self.assertEqual(progres["rentang_hari"], 7 * 15)
         self.assertEqual(first.context["terkini"].pk, entries[-1].pk)
-        self.assertContains(first, "+35.0 cm")
+        self.assertContains(first, "+35,0 cm")
         self.assertContains(first, "+7 batang")
 
         # Parameter page tidak valid aman (tanpa 500).
@@ -1947,3 +1966,255 @@ class PotGrowthChartTests(AdminTestCase):
         # json_script meng-escape <, >, & sehingga isi data tidak bisa menutup tag script.
         data_block = html.split('<script id="growth-chart-data" type="application/json">', 1)[1].split("</script>", 1)[0]
         self.assertNotIn("<", data_block)
+
+
+class AccessControlTests(AdminTestCase):
+    """Aturan akses /sensor/*: anonim, login non-staf, staf, dan API lintas modul."""
+
+    LOGIN_URL = "/django-admin/login/"
+    DAY = "2026-12-20"
+
+    def setUp(self):
+        super().setUp()
+        self.anon = Client()
+        self.member = Client()
+        self.member.force_login(User.objects.create_user("anggota-uji"))
+        self.device = Device.objects.create(device_id="AUTH-DEVICE", status_koneksi="online")
+        self.pot = Pot.objects.create(
+            kode_pot="POT-1", jenis_tanaman="Hanjeli", tanggal_tanam=date(2026, 12, 1),
+            fase_pertumbuhan="Bibit", device_terpasang=self.device,
+        )
+        self.entry = PertumbuhanPot.objects.create(
+            pot=self.pot, tanggal=date(2026, 12, 10), tinggi_cm=12.5, jumlah_batang=3,
+        )
+        make_reading(self.device.pk, {17: 3000})
+        self.read_urls = [
+            "/sensor/", "/sensor/export-csv/", "/sensor/pot/", "/sensor/pot/export-csv/",
+            "/sensor/pot/POT-1/", "/sensor/pot/POT-1/export-csv/",
+        ]
+        growth = {"tanggal": self.DAY, "tinggi_cm": "20", "jumlah_batang": "4"}
+        pot = {"jenis_tanaman": "Diubah", "tanggal_tanam": "2026-12-01", "fase_pertumbuhan": "Bibit"}
+        log = f"/sensor/pot/POT-1/pertumbuhan/{self.entry.pk}/"
+        # Halaman khusus tulis: GET pun wajib staf.
+        self.staff_urls = {
+            "/sensor/device/create/": {"device_id": "BARU", "status_koneksi": "online"},
+            "/sensor/device/AUTH-DEVICE/edit/": {"status_koneksi": "offline"},
+            "/sensor/device/AUTH-DEVICE/delete/": {},
+            "/sensor/pot/create/": {"kode_pot": "POT-99", **pot},
+            "/sensor/pot/POT-1/edit/": {"kode_pot": "POT-1", **pot},
+            "/sensor/pot/POT-1/delete/": {},
+            "/sensor/pot/input-massal/": {
+                "tanggal": self.DAY, "tinggi_cm::POT-1": "20", "jumlah_batang::POT-1": "4"},
+            log + "edit/": growth,
+            log + "delete/": {},
+        }
+        self.write_urls = {**self.staff_urls, "/sensor/pot/POT-1/": growth}
+
+    def snapshot(self):
+        return [list(model.objects.order_by("pk").values()) for model in (Device, Pot, PertumbuhanPot)]
+
+    def assert_login_redirect(self, response, url):
+        self.assertRedirects(response, f"{self.LOGIN_URL}?next={url}", fetch_redirect_response=False)
+
+    def test_every_route_has_an_explicit_access_rule(self):
+        # Route baru wajib diputuskan aksesnya, bukan terbuka tanpa sengaja.
+        from .urls import urlpatterns
+
+        open_routes = {"api_pots", "api_pot_growth"}
+        json_routes = {"data_sensor_json", "telemetry_latest_json"}
+        kwargs = {"device_id": self.device.pk, "kode_pot": self.pot.pk, "log_id": self.entry.pk}
+        for pattern in urlpatterns:
+            names = pattern.pattern.converters
+            url = reverse(f"administrasi:{pattern.name}", kwargs={name: kwargs[name] for name in names})
+            expected = 200 if pattern.name in open_routes else 401 if pattern.name in json_routes else 302
+            with self.subTest(route=pattern.name):
+                self.assertEqual(self.anon.get(url).status_code, expected)
+
+    def test_anonymous_is_redirected_and_cannot_write(self):
+        before = self.snapshot()
+        for url in [*self.read_urls, *self.staff_urls]:
+            with self.subTest(url=url):
+                self.assert_login_redirect(self.anon.get(url), url)
+        for url, data in self.write_urls.items():
+            with self.subTest(post=url):
+                self.assert_login_redirect(self.anon.post(url, data), url)
+        self.assertEqual(self.snapshot(), before)
+
+    def test_internal_json_returns_401_json_for_anonymous(self):
+        for url in ("/sensor/data/", "/sensor/dashboard/data/"):
+            with self.subTest(url=url):
+                response = self.anon.get(url)
+                self.assertEqual(response.status_code, 401)
+                self.assertEqual(response.headers["Content-Type"], "application/json")
+                self.assertIn("login", response.json()["error"])
+                self.assertEqual(self.member.get(url).status_code, 200)
+                self.assertEqual(self.client.get(url).status_code, 200)
+
+    def test_json_decorator_returns_403_json_for_non_staff(self):
+        from django.http import JsonResponse
+        from .auth import json_login_required
+
+        view = json_login_required(staff=True)(lambda request: JsonResponse({"ok": True}))
+        for user, expected in ((SimpleNamespace(is_authenticated=False, is_staff=False), 401),
+                               (SimpleNamespace(is_authenticated=True, is_staff=False), 403),
+                               (self.staff_user, 200)):
+            self.assertEqual(view(SimpleNamespace(user=user)).status_code, expected)
+
+    def test_non_staff_can_read_but_not_write(self):
+        before = self.snapshot()
+        for url in self.read_urls:
+            with self.subTest(url=url):
+                self.assertEqual(self.member.get(url).status_code, 200)
+        for url in self.staff_urls:
+            with self.subTest(get=url):
+                self.assertEqual(self.member.get(url).status_code, 403)
+        for url, data in self.write_urls.items():
+            with self.subTest(post=url):
+                self.assertEqual(self.member.post(url, data).status_code, 403)
+        self.assertEqual(self.snapshot(), before)
+
+    def test_write_controls_are_only_shown_to_staff(self):
+        for url, controls in (
+            ("/sensor/", ('href="/sensor/device/create/"', 'href="/sensor/device/AUTH-DEVICE/edit/"')),
+            ("/sensor/pot/", ('href="/sensor/pot/create/"', 'href="/sensor/pot/POT-1/delete/"')),
+            ("/sensor/pot/POT-1/", ("Simpan catatan baru", 'href="/sensor/pot/POT-1/edit/"')),
+        ):
+            for control in controls:
+                with self.subTest(url=url, control=control):
+                    self.assertContains(self.client.get(url), control)
+                    self.assertNotContains(self.member.get(url), control)
+        self.assertContains(self.client.get("/sensor/"), 'data-can-manage="true"')
+        self.assertContains(self.member.get("/sensor/"), 'data-can-manage="false"')
+
+    def test_staff_can_open_and_write_everything(self):
+        for url in [*self.read_urls, *self.staff_urls]:
+            with self.subTest(url=url):
+                self.assertEqual(self.client.get(url).status_code, 200)
+        self.assertRedirects(self.client.post("/sensor/pot/input-massal/",
+                                              self.staff_urls["/sensor/pot/input-massal/"]), "/sensor/pot/")
+        self.assertRedirects(self.client.post("/sensor/pot/POT-1/", {
+            "tanggal": "2026-12-21", "tinggi_cm": "21.5", "jumlah_batang": "4"}), "/sensor/pot/POT-1/")
+        self.assertEqual(self.pot.riwayat_pertumbuhan.count(), 3)
+        self.assertRedirects(self.client.post("/sensor/pot/POT-1/delete/"), "/sensor/pot/")
+        self.assertRedirects(self.client.post("/sensor/device/AUTH-DEVICE/delete/"), "/sensor/")
+
+    def test_cross_module_endpoints_stay_open_without_login(self):
+        pots = self.anon.get("/sensor/api/pots/")
+        self.assertEqual(pots.status_code, 200)
+        self.assertEqual(pots.json()["pots"][0]["tinggi_terkini_cm"], 12.5)
+        growth = self.anon.get("/sensor/api/pots/POT-1/growth/")
+        self.assertEqual(growth.status_code, 200)
+        self.assertEqual(set(growth.json()), {"pot", "terkini", "riwayat_pertumbuhan", "lingkungan"})
+        self.assertEqual(growth.json()["terkini"], {"tinggi_cm": 12.5, "jumlah_batang": 3, "tanggal": "2026-12-10"})
+        # Dashboard utama & Digital Twin memakai view/endpoint di luar /sensor/.
+        for url in ("/", reverse("latest_telemetry"), reverse("digitaltwin:sensor_json"),
+                    reverse("digitaltwin:growth_json")):
+            with self.subTest(url=url):
+                self.assertEqual(self.anon.get(url).status_code, 200)
+
+    def test_polling_script_stops_on_401_and_403(self):
+        page = self.client.get("/sensor/")
+        self.assertContains(page, "response.status === 401 || response.status === 403")
+        self.assertContains(page, "if (!document.hidden && !accessStopped) refreshTimer")
+
+
+class IndonesianFormatFilterTests(SimpleTestCase):
+    def test_dates(self):
+        for month, short, long in ((5, "Mei", "Mei"), (8, "Agu", "Agustus"),
+                                   (10, "Okt", "Oktober"), (12, "Des", "Desember")):
+            self.assertEqual(tgl_id(date(2026, month, 10)), f"10 {short} 2026")
+            self.assertEqual(tgl_id_panjang(date(2026, month, 10)), f"10 {long} 2026")
+        self.assertEqual(tgl_id("2026-12-01"), "01 Des 2026")
+        # 18:30 UTC sudah berganti hari di WIB.
+        moment = datetime(2026, 12, 9, 18, 30, 5, tzinfo=datetime_timezone.utc)
+        self.assertEqual(tgl_id(moment), "10 Des 2026")
+        self.assertEqual(waktu_id(moment), "10 Des 2026 01:30:05 WIB")
+        for empty in (None, "", "bukan tanggal"):
+            self.assertEqual([tgl_id(empty), tgl_id_panjang(empty), waktu_id(empty)], ["—"] * 3)
+
+    def test_numbers(self):
+        for value, expected in ((13166, "13.166"), (1234567, "1.234.567"), (12.5, "12,5"), (100, "100"),
+                                (0, "0"), (-0.0, "0"), (1200.0, "1.200"), (None, "—"), ("", "—"),
+                                (float("nan"), "—"), (float("inf"), "—")):
+            with self.subTest(value=value):
+                self.assertEqual(angka_id(value), expected)
+        for value, expected in ((28.4, "28,4"), (28.45, "28,5"), (34, "34,0"), (13166, "13.166,0"),
+                                (-0.0, "0,0"), (-0.04, "0,0"), (-1.2, "-1,2"), (None, "—")):
+            with self.subTest(value=value):
+                self.assertEqual(desimal_id(value), expected)
+
+    def test_deltas(self):
+        for value, expected in ((6.5, "+6,5"), (0.0, "0,0"), (-0.0, "0,0"), (0.04, "0,0"), (-1.2, "-1,2"),
+                                (1234.5, "+1.234,5"), (2, "+2"), (0, "0"), (-1, "-1"), (None, "—")):
+            with self.subTest(value=value):
+                self.assertEqual(delta_id(value), expected)
+
+
+class IndonesianFormatPageTests(AdminTestCase):
+    ENGLISH_MONTHS = re.compile(r"\b\d{1,2} (May|Aug|Oct|Dec) \d{4}")
+    DOT_DECIMAL = re.compile(r"\d\.\d{1,2}(?!\d)")
+
+    def setUp(self):
+        super().setUp()
+        self.device = Device.objects.create(device_id="FORMAT-DEVICE", status_koneksi="online")
+        DataWeather.objects.create(device=self.device, temp=28.4, rh=71.25, lux=100)
+        make_reading(self.device.pk, {17: 3000}, at=datetime(2026, 12, 10, 14, 5, 9, tzinfo=WIB), temperature=28.4)
+        self.pot = Pot.objects.create(kode_pot="POT-1", jenis_tanaman="Hanjeli",
+                                      tanggal_tanam=date(2026, 5, 1), fase_pertumbuhan="Bibit")
+        for day, height, stems in (((2026, 5, 10), 6.0, 2), ((2026, 8, 10), 12.5, 4),
+                                   ((2026, 10, 10), 12.5, 4), ((2026, 12, 10), 11.3, 3)):
+            self.entry = PertumbuhanPot.objects.create(
+                pot=self.pot, tanggal=date(*day), tinggi_cm=height, jumlah_batang=stems)
+
+    def visible_text(self, url):
+        html = self.client.get(url).content.decode()
+        html = re.sub(r"<(script|style)\b.*?</\1>", " ", html, flags=re.S)
+        return re.sub(r"\s+", " ", re.sub(r"<[^>]+>", " ", html))
+
+    def test_pages_have_no_english_month_or_dot_decimal(self):
+        for url in ("/sensor/", "/sensor/pot/", "/sensor/pot/POT-1/", "/sensor/pot/input-massal/",
+                    f"/sensor/pot/POT-1/pertumbuhan/{self.entry.pk}/delete/"):
+            with self.subTest(url=url):
+                text = self.visible_text(url)
+                self.assertNotRegex(text, self.ENGLISH_MONTHS)
+                self.assertNotRegex(text, self.DOT_DECIMAL)
+
+    def test_detail_text_is_indonesian_but_chart_and_inputs_stay_machine_readable(self):
+        text = self.visible_text("/sensor/pot/POT-1/")
+        for expected in ("10 Mei 2026", "10 Agu 2026", "10 Okt 2026", "10 Des 2026",
+                         "+6,5 cm", "0,0 cm", "-1,2 cm", "+2 batang", "0 batang", "-1 batang"):
+            self.assertIn(expected, text)
+        response = self.client.get("/sensor/pot/POT-1/")
+        html = response.content.decode()
+        chart = json.loads(re.search(r'<script id="growth-chart-data"[^>]*>(.*?)</script>', html, re.S).group(1))
+        self.assertEqual([point["tinggi_cm"] for point in chart], [6.0, 12.5, 12.5, 11.3])
+        self.assertEqual(chart[0]["tanggal"], "2026-05-10")
+        self.assertRegex(html, r'type="date"[^>]*value="\d{4}-\d{2}-\d{2}"|value="\d{4}-\d{2}-\d{2}"[^>]*type="date"')
+        edit = self.client.get(f"/sensor/pot/POT-1/pertumbuhan/{self.entry.pk}/edit/")
+        self.assertContains(edit, 'value="2026-12-10"')
+        self.assertContains(edit, 'value="11.3"')
+
+    def test_sensor_page_and_json(self):
+        text = self.visible_text("/sensor/")
+        for expected in ("10 Des 2026 14:05:09 WIB", "28,4", "17: 3.000 (Kering)"):
+            self.assertIn(expected, text)
+        page = self.client.get("/sensor/", {"start_date": "2026-12-01"})
+        self.assertContains(page, 'name="start_date" value="2026-12-01"')
+        payload = self.client.get("/sensor/data/").json()
+        row = payload["sensor_history"][0]
+        self.assertEqual((row["temp"], channel_adc(row, 17), payload["total_count"]), (28.4, 3000, 1))
+        self.assertEqual(row["waktu_label"], "10 Des 2026 14:05:09 WIB")
+
+    def test_total_count_uses_thousands_separator(self):
+        Telemetry.objects.bulk_create([
+            Telemetry(device_id="FORMAT-DEVICE", raw_payload={}) for _ in range(1233)
+        ])
+        page = self.client.get("/sensor/")
+        self.assertContains(page, "Menampilkan 1–10 dari 1.234 pembacaan")
+        self.assertEqual(self.client.get("/sensor/data/").json()["total_count"], 1234)
+
+    def test_excel_title_is_indonesian_and_cells_stay_numeric(self):
+        sheet = load_workbook(io.BytesIO(self.client.get("/sensor/pot/POT-1/export-csv/").content)).active
+        self.assertIn("Tanggal tanam: 01 Mei 2026", sheet["A2"].value)
+        self.assertEqual(sheet["H6"].value, 12.5)
+        self.assertEqual(sheet["F5"].value, datetime(2026, 5, 10))

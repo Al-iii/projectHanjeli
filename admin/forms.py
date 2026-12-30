@@ -7,6 +7,7 @@ from django import forms
 from django.utils import timezone
 
 from .models import Device, Pot, PertumbuhanPot
+from .templatetags.format_id import tgl_id
 
 
 class PertumbuhanPotForm(forms.ModelForm):
@@ -47,7 +48,7 @@ class PertumbuhanPotForm(forms.ModelForm):
         tanggal = self.cleaned_data["tanggal"]
         if self.pot and self.pot.tanggal_tanam and tanggal < self.pot.tanggal_tanam:
             raise forms.ValidationError(
-                f"Tanggal pengukuran tidak boleh lebih awal dari tanggal tanam pot ({self.pot.tanggal_tanam})."
+                f"Tanggal pengukuran tidak boleh lebih awal dari tanggal tanam pot ({tgl_id(self.pot.tanggal_tanam)})."
             )
         return tanggal
 
@@ -141,6 +142,6 @@ class PotForm(forms.ModelForm):
             earliest = self.instance.riwayat_pertumbuhan.order_by("tanggal", "id").values_list("tanggal", flat=True).first()
             if earliest is not None and tanggal > earliest:
                 raise forms.ValidationError(
-                    f"Tanggal tanam tidak boleh melewati tanggal pengukuran paling awal ({earliest})."
+                    f"Tanggal tanam tidak boleh melewati tanggal pengukuran paling awal ({tgl_id(earliest)})."
                 )
         return tanggal

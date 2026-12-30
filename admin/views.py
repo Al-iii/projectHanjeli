@@ -9,6 +9,7 @@ from types import SimpleNamespace
 from zoneinfo import ZoneInfo
 
 from django.contrib import messages
+from django.contrib.auth.decorators import login_required
 from django.core.paginator import Paginator
 from django.db import IntegrityError, transaction
 from django.db.models import Count, F, Max, OuterRef, Prefetch, Q, Subquery
@@ -25,8 +26,10 @@ from openpyxl.styles import Alignment, Border, Font, PatternFill, Side
 from openpyxl.utils import get_column_letter
 from openpyxl.cell.cell import ILLEGAL_CHARACTERS_RE
 
+from .auth import json_login_required, staff_required, staff_required_to_write
 from .models import DataSoil, DataWeather, Device, Pot, PertumbuhanPot
 from .forms import DeviceForm, PotForm, PertumbuhanPotForm
+from .templatetags.format_id import angka_id, tgl_id, waktu_id
 
 from digitaltwin import config as twin_config
 from hanjeli import thresholds
@@ -145,8 +148,7 @@ def _get_devices_with_latest_data():
             if received_at else None
         )
         device.last_seen_label = (
-            device.last_seen.strftime("%d/%m/%Y %H:%M:%S WIB")
-            if device.last_seen else "Belum ada telemetry"
+            waktu_id(device.last_seen) if device.last_seen else "Belum ada telemetry"
         )
         device.edit_url = reverse("administrasi:device_update", args=[device.pk])
         device.delete_url = reverse("administrasi:device_delete", args=[device.pk])
@@ -259,11 +261,11 @@ def _filter_summary(filters):
     status_label = dict(SOIL_STATUS_FILTER_CHOICES)[filters["status"]]
     start, end = filters["start_date"], filters["end_date"]
     if start and end:
-        tanggal = f"{start} s.d. {end}"
+        tanggal = f"{tgl_id(start)} s.d. {tgl_id(end)}"
     elif start:
-        tanggal = f"sejak {start}"
+        tanggal = f"sejak {tgl_id(start)}"
     elif end:
-        tanggal = f"s.d. {end}"
+        tanggal = f"s.d. {tgl_id(end)}"
     else:
         tanggal = "Semua Tanggal"
     return f"Filter: Kondisi={status_label} | Tanggal={tanggal}"
@@ -305,7 +307,7 @@ def _get_sensor_history(request):
             {
                 "id": item.pk,
                 "waktu": item.received_at.isoformat(),
-                "waktu_label": timezone.localtime(item.received_at, WIB).strftime("%d/%m/%Y %H:%M:%S"),
+                "waktu_label": waktu_id(item.received_at),
                 "device_id": item.device_id,
                 # Telemetry lama tidak menyimpan relasi pot saat pengukuran.
                 "pots": pots_by_device.get(item.device_id, []),
@@ -323,6 +325,7 @@ def _get_sensor_history(request):
 # KELOLA SENSOR
 # ==========================================
 
+@login_required
 def kelola_sensor(request):
     """Ambil perangkat beserta snapshot weather dan soil terakhirnya."""
 
@@ -358,6 +361,7 @@ def kelola_sensor(request):
 
 
 @never_cache
+@json_login_required
 def data_sensor_json(request):
     """Return the latest device and sensor readings for dashboard polling."""
 
@@ -418,6 +422,7 @@ def data_sensor_json(request):
 # KELOLA PERANGKAT
 # ==========================================
 
+@staff_required
 @require_http_methods(["GET", "POST"])
 def device_create(request):
     form = DeviceForm(request.POST if request.method == "POST" else None)
@@ -429,6 +434,7 @@ def device_create(request):
     })
 
 
+@staff_required
 @require_http_methods(["GET", "POST"])
 def device_update(request, device_id):
     device = get_object_or_404(Device, pk=device_id)
@@ -443,6 +449,7 @@ def device_update(request, device_id):
     })
 
 
+@staff_required
 @require_http_methods(["GET", "POST"])
 def device_delete(request, device_id):
     device = get_object_or_404(Device, pk=device_id)
@@ -478,8 +485,7 @@ def _excel_response(filename, sheet_name, title, context, headers, rows):
     ws["A1"].font = Font(name="Calibri", size=13, bold=True, color="1B4332")
     ws["A1"].alignment = Alignment(vertical="center", wrap_text=True)
     now = timezone.localtime(timezone.now(), ZoneInfo("Asia/Jakarta"))
-    months = ("Jan", "Feb", "Mar", "Apr", "Mei", "Jun", "Jul", "Agu", "Sep", "Okt", "Nov", "Des")
-    ws["A2"] = f"Dicetak pada: {now.day} {months[now.month - 1]} {now.year}, {now:%H:%M} WIB | {context}"
+    ws["A2"] = f"Dicetak pada: {tgl_id(now)}, {now:%H:%M} WIB | {context}"
     ws["A2"].font = Font(name="Calibri", size=11, color="475569")
     ws["A2"].alignment = Alignment(vertical="center", wrap_text=True)
     ws.row_dimensions[1].height = 30
@@ -557,6 +563,7 @@ def _excel_response(filename, sheet_name, title, context, headers, rows):
 
 
 @never_cache
+@login_required
 @require_http_methods(["GET"])
 def export_pots_csv(request):
     pots = sorted(_pots_with_growth_summary().select_related("device_terpasang"), key=natural_pot_sort_key)
@@ -567,7 +574,7 @@ def export_pots_csv(request):
         for number, pot in enumerate(pots, start=1)
     )
     return _excel_response(f"rekap_semua_pot_{timezone.localdate():%Y%m%d}.xlsx",
-        "Rekap Semua Pot", "REKAP DATA SELURUH POT TANAMAN HANJELI", f"Jumlah pot: {len(pots)}", [
+        "Rekap Semua Pot", "REKAP DATA SELURUH POT TANAMAN HANJELI", f"Jumlah pot: {angka_id(len(pots))}", [
         "No", "Kode Pot", "Jenis Tanaman", "Tanggal Tanam", "Umur (Hari)", "Fase Pertumbuhan",
         "Perangkat Terpasang", "Keterangan", "Update Terakhir", "Tinggi Terkini (cm)",
         "Jumlah Batang", "Total Catatan",
@@ -575,6 +582,7 @@ def export_pots_csv(request):
 
 
 @never_cache
+@login_required
 @require_http_methods(["GET"])
 def export_pot_growth_csv(request, kode_pot):
     pot = get_object_or_404(Pot, pk=kode_pot)
@@ -588,7 +596,7 @@ def export_pot_growth_csv(request, kode_pot):
     safe_code = re.sub(r"[^A-Za-z0-9_-]+", "_", pot.pk)
     return _excel_response(f"riwayat_pertumbuhan_{safe_code}_{timezone.localdate():%Y%m%d}.xlsx",
         "Riwayat Pertumbuhan", f"RIWAYAT PERTUMBUHAN TANAMAN — {pot.pk.upper()}",
-        f"Jenis tanaman: {pot.jenis_tanaman} | Tanggal tanam: {pot.tanggal_tanam:%d/%m/%Y}", [
+        f"Jenis tanaman: {pot.jenis_tanaman} | Tanggal tanam: {tgl_id(pot.tanggal_tanam)}", [
         "No", "Kode Pot", "Jenis Tanaman", "Tanggal Tanam", "Fase Pertumbuhan", "Tanggal Pengukuran",
         "Hari Ke-", "Tinggi Tanaman (cm)", "Jumlah Batang",
     ], rows)
@@ -614,6 +622,7 @@ def _historical_soil_channels(payload):
 
 
 @never_cache
+@login_required
 @require_http_methods(["GET"])
 def export_sensor_csv(request):
     # Queryset identik dengan tabel web (helper yang sama), tanpa paginasi.
@@ -632,11 +641,12 @@ def export_sensor_csv(request):
 
     return _excel_response(f"rekap_data_sensor_{timezone.localdate():%Y%m%d}.xlsx",
         "Rekap Data Sensor", "REKAP DATA PEMBACAAN SENSOR IOT",
-        f"{_filter_summary(filters)} | Total {len(readings)} pembacaan | Semua halaman | Waktu WIB", [
+        f"{_filter_summary(filters)} | Total {angka_id(len(readings))} pembacaan | Semua halaman | Waktu WIB", [
         "No", "Waktu Pembacaan", "ID Perangkat", "Suhu Udara (°C)", "Kelembapan Udara (%)",
         "Nilai ADC Ch 17", "Kondisi Tanah Ch 17", "Nilai ADC Ch 18", "Kondisi Tanah Ch 18", "Nilai ADC Ch 19", "Kondisi Tanah Ch 19",
     ], rows())
 
+@login_required
 def pot_list(request):
     """Tampilkan seluruh pot dengan perangkat terkait."""
 
@@ -700,6 +710,7 @@ def _pot_environment(pot):
     }
 
 
+@staff_required_to_write
 @require_http_methods(["GET", "POST"])
 def pot_detail(request, kode_pot):
     pot = get_object_or_404(Pot.objects.select_related("device_terpasang"), pk=kode_pot)
@@ -721,7 +732,7 @@ def pot_detail(request, kode_pot):
         "grafik_pertumbuhan": [
             {
                 "tanggal": row.tanggal.isoformat(),
-                "label": _tanggal_id(row.tanggal),
+                "label": tgl_id(row.tanggal),
                 "hari_ke": (row.tanggal - pot.tanggal_tanam).days if pot.tanggal_tanam else None,
                 "tinggi_cm": row.tinggi_cm,
                 "jumlah_batang": row.jumlah_batang,
@@ -735,12 +746,6 @@ def pot_detail(request, kode_pot):
 
 
 GROWTH_HISTORY_PAGE_SIZE = 10
-BULAN_SINGKAT_ID = ("Jan", "Feb", "Mar", "Apr", "Mei", "Jun", "Jul", "Agu", "Sep", "Okt", "Nov", "Des")
-
-
-def _tanggal_id(value):
-    """Label tanggal Indonesia, mis. 21 Des 2026 (tidak bergantung LANGUAGE_CODE)."""
-    return f"{value.day:02d} {BULAN_SINGKAT_ID[value.month - 1]} {value.year}"
 
 
 def _round_delta(value):
@@ -786,6 +791,7 @@ def _growth_progress(chronological):
     }
 
 
+@staff_required
 @require_http_methods(["GET", "POST"])
 def pertumbuhan_update(request, kode_pot, log_id):
     entry = get_object_or_404(PertumbuhanPot.objects.select_related("pot"), pk=log_id, pot_id=kode_pot)
@@ -796,6 +802,7 @@ def pertumbuhan_update(request, kode_pot, log_id):
     return render(request, "administrasi/pertumbuhan_form.html", {"form": form, "pot": entry.pot})
 
 
+@staff_required
 @require_http_methods(["GET", "POST"])
 def pertumbuhan_delete(request, kode_pot, log_id):
     entry = get_object_or_404(PertumbuhanPot.objects.select_related("pot"), pk=log_id, pot_id=kode_pot)
@@ -837,11 +844,12 @@ def _bulk_rows(pots, data=None):
 
 def _duplicate_error(pot, tanggal):
     return (
-        f"Pengukuran {pot.pk} untuk tanggal {tanggal:%Y-%m-%d} sudah ada. "
+        f"Pengukuran {pot.pk} untuk tanggal {tgl_id(tanggal)} sudah ada. "
         "Ubah data tersebut lewat halaman detail pot."
     )
 
 
+@staff_required
 @require_http_methods(["GET", "POST"])
 def input_massal_pertumbuhan(request):
     """Catat pertumbuhan banyak pot sekaligus dalam satu transaksi (semua atau tidak sama sekali)."""
@@ -950,7 +958,7 @@ def input_massal_pertumbuhan(request):
         else:
             messages.success(
                 request,
-                f"Berhasil menyimpan pengukuran {len(filled)} pot untuk tanggal {tanggal:%d/%m/%Y}.",
+                f"Berhasil menyimpan pengukuran {len(filled)} pot untuk tanggal {tgl_id(tanggal)}.",
             )
             return redirect("administrasi:pot_list")
 
@@ -992,6 +1000,7 @@ def api_pot_growth(request, kode_pot):
     })
 
 
+@staff_required
 def pot_create(request):
     """Buat pot baru dari form yang valid."""
 
@@ -1013,6 +1022,7 @@ def pot_create(request):
     )
 
 
+@staff_required
 def pot_update(request, kode_pot):
     """Edit data pot berdasarkan primary key kode_pot."""
 
@@ -1057,6 +1067,7 @@ def pot_update(request, kode_pot):
     )
 
 
+@staff_required
 def pot_delete(request, kode_pot):
     """Hapus pot hanya setelah konfirmasi dikirim dengan POST."""
 
@@ -1092,6 +1103,8 @@ def dashboard_main(request):
 # API DATA TELEMETRY TERBARU
 # ==========================================
 
+@never_cache
+@json_login_required
 def telemetry_latest_json(request):
     """Mengirim data telemetry terbaru dalam format JSON."""
 

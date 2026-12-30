@@ -1,4 +1,5 @@
 {% extends "base.html" %}
+{% load format_id %}
 
 {% block title %}{{ judul }} — Smart Agriculture Hanjeli{% endblock %}
 
@@ -66,11 +67,11 @@
         <tr class="bulk-row{% if row.errors %} bulk-row-error{% endif %}" data-bulk-row>
           <th scope="row" class="text-nowrap">
             <a href="{% url 'administrasi:pot_detail' row.pot.kode_pot %}" class="link-success">{{ row.pot.kode_pot }}</a>
-            <small class="d-block text-secondary fw-normal">Tanam {{ row.pot.tanggal_tanam|date:"d M Y" }}</small>
+            <small class="d-block text-secondary fw-normal">Tanam {{ row.pot.tanggal_tanam|tgl_id }}</small>
           </th>
           <td class="bulk-reference">
             {% if row.pot.tanggal_update_terakhir %}
-            {{ row.pot.tanggal_update_terakhir|date:"d M Y" }} · {{ row.pot.tinggi_terkini_cm|floatformat:1 }} cm · {{ row.pot.jumlah_batang_terkini }} batang
+            {{ row.pot.tanggal_update_terakhir|tgl_id }} · {{ row.pot.tinggi_terkini_cm|desimal_id }} cm · {{ row.pot.jumlah_batang_terkini|angka_id }} batang
             {% else %}<span class="text-secondary">Belum ada pengukuran</span>{% endif %}
           </td>
           <td>

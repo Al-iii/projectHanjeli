@@ -1,4 +1,4 @@
-{% load static %}<!DOCTYPE html>
+{% load static format_id %}<!DOCTYPE html>
 <html lang="id">
 <head>
   <meta charset="UTF-8">
@@ -34,21 +34,21 @@
 <body>
   {% include "shell/nav.html" %}
 
-      <main id="main-content" class="hj-main" data-json-url="{% url 'administrasi:data_sensor_json' %}">
+      <main id="main-content" class="hj-main" data-json-url="{% url 'administrasi:data_sensor_json' %}" data-can-manage="{{ user.is_staff|yesno:'true,false' }}">
         <div class="d-flex flex-wrap justify-content-between align-items-center gap-3 mb-4">
           <div>
             <a href="{% url 'dashboard_main' %}" class="link-success d-inline-block mb-2"><i class="bi bi-arrow-left me-1"></i>Kembali ke Dashboard Monitoring</a>
             <h1 class="h3 fw-bold mb-1">Kelola Sensor</h1>
             <p class="text-secondary mb-0">Status perangkat dan pembacaan sensor terbaru.</p>
           </div>
-          <a href="{% url 'administrasi:device_create' %}" class="btn btn-success rounded-3 px-3"><i class="bi bi-plus-lg me-1"></i>Tambah Perangkat</a>
+          {% if user.is_staff %}<a href="{% url 'administrasi:device_create' %}" class="btn btn-success rounded-3 px-3"><i class="bi bi-plus-lg me-1"></i>Tambah Perangkat</a>{% endif %}
         </div>
 
         <section id="watering-alert-banner" class="alert alert-danger rounded-4 mb-4" role="status" aria-live="polite" aria-atomic="true" aria-labelledby="watering-alert-title"{% if not needs_watering %} hidden{% endif %}>
           <h2 id="watering-alert-title" class="h6 fw-bold"><i class="bi bi-exclamation-triangle-fill me-2" aria-hidden="true"></i>Perhatian: Tanah kering terdeteksi</h2>
           <ul id="watering-alert-list" class="mb-2">
             {% for alert in watering_alerts %}
-            <li>{{ alert.device_id }} — Channel {{ alert.channel }} (ADC: {{ alert.adc }}) — {{ alert.status }}</li>
+            <li>{{ alert.device_id }} — Channel {{ alert.channel }} (ADC: {{ alert.adc|angka_id }}) — {{ alert.status }}</li>
             {% endfor %}
           </ul>
           <p class="mb-0">Segera lakukan penyiraman.</p>
@@ -59,19 +59,19 @@
           <div class="col-sm-4">
             <div class="card summary-card h-100"><div class="card-body d-flex align-items-center gap-3">
               <div class="summary-icon icon-total"><i class="bi bi-hdd-network-fill"></i></div>
-              <div><div class="small text-secondary">Total Perangkat</div><div id="summary-total" class="fs-3 fw-bold">{{ total_sensor }}</div></div>
+              <div><div class="small text-secondary">Total Perangkat</div><div id="summary-total" class="fs-3 fw-bold">{{ total_sensor|angka_id }}</div></div>
             </div></div>
           </div>
           <div class="col-sm-4">
             <div class="card summary-card h-100"><div class="card-body d-flex align-items-center gap-3">
               <div class="summary-icon icon-online"><i class="bi bi-wifi"></i></div>
-              <div><div class="small text-secondary">Online</div><div id="summary-online" class="fs-3 fw-bold text-success">{{ total_online }}</div></div>
+              <div><div class="small text-secondary">Online</div><div id="summary-online" class="fs-3 fw-bold text-success">{{ total_online|angka_id }}</div></div>
             </div></div>
           </div>
           <div class="col-sm-4">
             <div class="card summary-card h-100"><div class="card-body d-flex align-items-center gap-3">
               <div class="summary-icon icon-offline"><i class="bi bi-wifi-off"></i></div>
-              <div><div class="small text-secondary">Offline</div><div id="summary-offline" class="fs-3 fw-bold text-secondary">{{ total_offline }}</div></div>
+              <div><div class="small text-secondary">Offline</div><div id="summary-offline" class="fs-3 fw-bold text-secondary">{{ total_offline|angka_id }}</div></div>
             </div></div>
           </div>
         </div>
@@ -79,7 +79,7 @@
         <section class="card table-card">
           <div class="card-header bg-white border-0 rounded-top-4 px-3 px-lg-4 pt-4 pb-3 d-flex flex-wrap justify-content-between align-items-center gap-2">
             <div><h2 class="h5 fw-bold mb-1">Daftar Perangkat</h2><span class="small text-secondary">Pembaruan otomatis setiap 5 detik</span></div>
-            <span id="table-count" class="badge text-bg-light border text-secondary">{{ total_sensor }} perangkat</span>
+            <span id="table-count" class="badge text-bg-light border text-secondary">{{ total_sensor|angka_id }} perangkat</span>
           </div>
           <div class="table-responsive">
             <table class="table table-hover sensor-table mb-0">
@@ -96,11 +96,11 @@
                   <td>{{ forloop.counter }}</td>
                   <td><code class="text-dark fw-semibold">{{ device.device_id }}</code></td>
                   <td>{% if device.status_koneksi == 'online' %}<span class="status-badge status-online"><i class="bi bi-circle-fill small"></i>online</span>{% else %}<span class="status-badge status-offline"><i class="bi bi-circle-fill small"></i>offline</span>{% endif %}</td>
-                  <td>{% if device.weather and device.weather.temp is not None %}{{ device.weather.temp|floatformat:1 }}{% else %}<span class="text-secondary">—</span>{% endif %}</td>
-                  <td>{% if device.weather and device.weather.rh is not None %}{{ device.weather.rh|floatformat:1 }}{% else %}<span class="text-secondary">—</span>{% endif %}</td>
-                  <td>{% for soil in device.soil_channels %}<span class="soil-chip soil-status-badge {{ soil.badge_class }}">{{ soil.channel }}: {{ soil.adc|default_if_none:"—" }}{% if soil.status %} ({{ soil.status }}){% endif %}</span>{% endfor %}</td>
+                  <td>{% if device.weather and device.weather.temp is not None %}{{ device.weather.temp|desimal_id }}{% else %}<span class="text-secondary">—</span>{% endif %}</td>
+                  <td>{% if device.weather and device.weather.rh is not None %}{{ device.weather.rh|desimal_id }}{% else %}<span class="text-secondary">—</span>{% endif %}</td>
+                  <td>{% for soil in device.soil_channels %}<span class="soil-chip soil-status-badge {{ soil.badge_class }}">{{ soil.channel }}: {{ soil.adc|angka_id }}{% if soil.status %} ({{ soil.status }}){% endif %}</span>{% endfor %}</td>
                   <td class="text-nowrap">{{ device.last_seen_label }}</td>
-                  <td><a href="{{ device.edit_url }}" class="link-primary text-decoration-none me-2">Edit</a><a href="{{ device.delete_url }}" class="link-danger text-decoration-none">Hapus</a></td>
+                  <td>{% if user.is_staff %}<a href="{{ device.edit_url }}" class="link-primary text-decoration-none me-2">Edit</a><a href="{{ device.delete_url }}" class="link-danger text-decoration-none">Hapus</a>{% else %}<span class="text-secondary">—</span>{% endif %}</td>
                 </tr>
                 {% empty %}<tr><td colspan="8" class="text-center text-secondary py-5"><i class="bi bi-inbox fs-3 d-block mb-2"></i>Belum ada data perangkat.</td></tr>{% endfor %}
               </tbody>
@@ -139,8 +139,8 @@
                 <a id="filter-reset" href="{% url 'administrasi:kelola_sensor' %}" class="btn btn-sm btn-outline-secondary">Reset</a>
               </div>
             </form>
-            <p class="small text-secondary mt-2 mb-0">Kondisi tanah cocok bila minimal salah satu channel 17, 18, atau 19 memenuhi ambang (Basah &lt; 1200, Normal 1200–2500, Kering &gt; 2500). Export Excel memakai filter yang sama untuk semua halaman.</p>
-            <p id="history-count" class="fw-semibold small mt-3 mb-0" role="status" aria-live="polite">{% if total_count %}Menampilkan {{ pagination.start_index }}–{{ pagination.end_index }} dari {{ total_count }} pembacaan{% else %}Menampilkan 0 dari 0 pembacaan{% endif %}</p>
+            <p class="small text-secondary mt-2 mb-0">Kondisi tanah cocok bila minimal salah satu channel 17, 18, atau 19 memenuhi ambang (Basah &lt; 1.200, Normal 1.200–2.500, Kering &gt; 2.500). Export Excel memakai filter yang sama untuk semua halaman.</p>
+            <p id="history-count" class="fw-semibold small mt-3 mb-0" role="status" aria-live="polite">{% if total_count %}Menampilkan {{ pagination.start_index|angka_id }}–{{ pagination.end_index|angka_id }} dari {{ total_count|angka_id }} pembacaan{% else %}Menampilkan 0 dari 0 pembacaan{% endif %}</p>
           </div>
           <div class="table-responsive">
             <table class="table table-hover sensor-table mb-0">
@@ -153,16 +153,16 @@
                 <tr>
                   <td class="text-nowrap">{{ item.waktu_label }}</td>
                   <td>{{ item.device_id }}{% if item.pots %}<small class="d-block text-secondary">{{ item.pots|join:", " }}</small>{% endif %}</td>
-                  <td>{{ item.temp|floatformat:1|default:"—" }}</td>
-                  <td>{{ item.rh|floatformat:1|default:"—" }}</td>
-                  <td>{% for soil in item.soil_channels %}<span class="soil-chip soil-status-badge {{ soil.badge_class }}">{{ soil.channel }}: {{ soil.adc|default_if_none:"—" }}{% if soil.status %} ({{ soil.status }}){% endif %}</span>{% endfor %}</td>
+                  <td>{{ item.temp|desimal_id }}</td>
+                  <td>{{ item.rh|desimal_id }}</td>
+                  <td>{% for soil in item.soil_channels %}<span class="soil-chip soil-status-badge {{ soil.badge_class }}">{{ soil.channel }}: {{ soil.adc|angka_id }}{% if soil.status %} ({{ soil.status }}){% endif %}</span>{% endfor %}</td>
                 </tr>
                 {% empty %}<tr><td colspan="5" class="text-center text-secondary py-4">Tidak ada data pembacaan sensor yang sesuai dengan filter saat ini.</td></tr>{% endfor %}
               </tbody>
             </table>
           </div>
           <div class="card-footer bg-white border-0 rounded-bottom-4 px-4 py-3 d-flex flex-wrap justify-content-between align-items-center gap-2">
-            <span id="history-page-info" class="small text-secondary">Halaman {{ pagination.current_page }} dari {{ pagination.total_pages }}</span>
+            <span id="history-page-info" class="small text-secondary">Halaman {{ pagination.current_page|angka_id }} dari {{ pagination.total_pages|angka_id }}</span>
             <nav class="d-flex gap-2" aria-label="Navigasi halaman riwayat sensor">
               <button id="history-prev" type="button" class="btn btn-sm btn-outline-success" {% if not pagination.has_previous %}disabled{% endif %}>Sebelumnya</button>
               <button id="history-next" type="button" class="btn btn-sm btn-outline-success" {% if not pagination.has_next %}disabled{% endif %}>Berikutnya</button>
@@ -211,6 +211,15 @@
       let isNavigating = false;
       let activeRequest = null;
       let latestRequestId = 0;
+      // true setelah server membalas 401/403: tidak ada request lagi sampai halaman dimuat ulang.
+      let accessStopped = false;
+      const canManage = main.dataset.canManage === "true";
+
+      // Teks tampilan saja; nilai JSON tetap angka. Samakan dengan filter format_id.
+      const formatNumber = (value, minDigits = 0, maxDigits = 3) => value == null ? "—"
+        : new Intl.NumberFormat("id-ID", { minimumFractionDigits: minDigits, maximumFractionDigits: maxDigits })
+          .format(value).replace(/^-(?=[0,]*$)/, "");
+      const formatDecimal = (value) => formatNumber(value, 1, 1);
 
       // Tulis filter aktif ke query string; nilai kosong dihapus agar URL ringkas.
       const applyFilterParams = (params) => {
@@ -253,13 +262,14 @@
         const matchesSelection = sameFilters(filtersFromPagination(pagination), currentFilters) && pagination.current_page === currentPage;
         previousButton.disabled = isNavigating || !matchesSelection || !pagination.has_previous;
         nextButton.disabled = isNavigating || !matchesSelection || !pagination.has_next;
+        if (accessStopped) previousButton.disabled = nextButton.disabled = true;
         historyBody.setAttribute("aria-busy", String(isNavigating || activeRequest !== null));
       };
 
       const renderHistoryCount = (data) => {
         const total = data.total_count || 0;
         setText(historyCount, total
-          ? `Menampilkan ${data.pagination.start_index}–${data.pagination.end_index} dari ${total} pembacaan`
+          ? `Menampilkan ${formatNumber(data.pagination.start_index)}–${formatNumber(data.pagination.end_index)} dari ${formatNumber(total)} pembacaan`
           : "Menampilkan 0 dari 0 pembacaan");
       };
 
@@ -281,7 +291,7 @@
         const items = document.createDocumentFragment();
         alerts.forEach((alert) => {
           const item = document.createElement("li");
-          item.textContent = `${alert.device_id} — Channel ${alert.channel} (ADC: ${alert.adc}) — ${alert.status}`;
+          item.textContent = `${alert.device_id} — Channel ${alert.channel} (ADC: ${formatNumber(alert.adc)}) — ${alert.status}`;
           items.appendChild(item);
         });
         wateringList.replaceChildren(items);
@@ -322,15 +332,15 @@
           row.appendChild(statusCell);
 
           const weather = device.weather;
-          makeCell(row, weather && weather.temp !== null ? Number(weather.temp).toFixed(1) : "—");
-          makeCell(row, weather && weather.rh !== null ? Number(weather.rh).toFixed(1) : "—");
+          makeCell(row, weather ? formatDecimal(weather.temp) : "—");
+          makeCell(row, weather ? formatDecimal(weather.rh) : "—");
 
           const soilCell = document.createElement("td");
           (device.soil_channels || []).forEach((node) => {
             const chip = document.createElement("span");
             chip.className = `soil-chip soil-status-badge ${node.badge_class}`;
             chip.textContent = node.status && node.adc != null
-              ? `${node.channel}: ${node.adc} (${node.status})`
+              ? `${node.channel}: ${formatNumber(node.adc)} (${node.status})`
               : `${node.channel}: —`;
             soilCell.appendChild(chip);
           });
@@ -339,15 +349,20 @@
           makeCell(row, device.last_seen_label, "text-nowrap");
 
           const actionCell = document.createElement("td");
-          const editLink = document.createElement("a");
-          editLink.href = device.edit_url;
-          editLink.className = "link-primary text-decoration-none me-2";
-          editLink.textContent = "Edit";
-          const deleteLink = document.createElement("a");
-          deleteLink.href = device.delete_url;
-          deleteLink.className = "link-danger text-decoration-none";
-          deleteLink.textContent = "Hapus";
-          actionCell.append(editLink, deleteLink);
+          if (canManage) {
+            const editLink = document.createElement("a");
+            editLink.href = device.edit_url;
+            editLink.className = "link-primary text-decoration-none me-2";
+            editLink.textContent = "Edit";
+            const deleteLink = document.createElement("a");
+            deleteLink.href = device.delete_url;
+            deleteLink.className = "link-danger text-decoration-none";
+            deleteLink.textContent = "Hapus";
+            actionCell.append(editLink, deleteLink);
+          } else {
+            actionCell.className = "text-secondary";
+            actionCell.textContent = "—";
+          }
           row.appendChild(actionCell);
 
           tableBody.appendChild(row);
@@ -358,7 +373,7 @@
         const chip = document.createElement("span");
         chip.className = `soil-chip soil-status-badge ${node.badge_class || "soil-no-data"}`;
         chip.textContent = node.status && node.adc != null
-          ? `${node.channel}: ${node.adc} (${node.status})`
+          ? `${node.channel}: ${formatNumber(node.adc)} (${node.status})`
           : `${node.channel}: —`;
         return chip;
       };
@@ -375,8 +390,8 @@
             pots.textContent = item.pots.join(", ");
             deviceCell.appendChild(pots);
           }
-          makeCell(row, item.temp == null ? "—" : Number(item.temp).toFixed(1));
-          makeCell(row, item.rh == null ? "—" : Number(item.rh).toFixed(1));
+          makeCell(row, formatDecimal(item.temp));
+          makeCell(row, formatDecimal(item.rh));
           const channelCell = makeCell(row, "");
           (item.soil_channels || []).forEach((node) => channelCell.appendChild(makeChannelChip(node)));
           rows.appendChild(row);
@@ -389,9 +404,27 @@
         historyBody.replaceChildren(rows);
       };
 
+      // Hentikan polling permanen; muat ulang halaman akan diarahkan server ke login.
+      const stopPolling = (status) => {
+        accessStopped = true;
+        window.clearTimeout(refreshTimer);
+        window.clearTimeout(navigationTimer);
+        const message = document.createElement("div");
+        message.className = "alert alert-warning mb-0";
+        message.textContent = status === 401
+          ? "Sesi berakhir. Pembaruan otomatis dihentikan. "
+          : "Akses ditolak. Pembaruan otomatis dihentikan. ";
+        const link = document.createElement("a");
+        link.className = "alert-link";
+        link.href = window.location.href;
+        link.textContent = status === 401 ? "Login ulang" : "Muat ulang halaman";
+        message.appendChild(link);
+        refreshStatus.replaceChildren(message);
+      };
+
       const refreshDashboard = async (navigation = false) => {
         window.clearTimeout(refreshTimer);
-        if (document.hidden || (isNavigating && !navigation)) return;
+        if (accessStopped || document.hidden || (isNavigating && !navigation)) return;
         if (activeRequest) activeRequest.abort();
         const controller = new AbortController();
         activeRequest = controller;
@@ -407,6 +440,10 @@
             cache: "no-store",
             signal: controller.signal
           });
+          if (response.status === 401 || response.status === 403) {
+            if (sequence === latestRequestId) stopPolling(response.status);
+            return;
+          }
           if (!response.ok) throw new Error(`HTTP ${response.status}`);
 
           const data = await response.json();
@@ -421,12 +458,12 @@
           renderDevices(data.devices);
           renderHistory(data.sensor_history || []);
           renderHistoryCount(data);
-          setText(document.getElementById("history-page-info"), `Halaman ${currentPage} dari ${pagination.total_pages}`);
-          setText(document.getElementById("summary-total"), data.summary.total);
-          setText(document.getElementById("summary-online"), data.summary.online);
-          setText(document.getElementById("summary-offline"), data.summary.offline);
-          setText(document.getElementById("table-count"), `${data.summary.total} perangkat`);
-          setText(refreshStatus, `Polling browser terakhir ${new Date().toLocaleTimeString("id-ID")}. Waktu pembacaan sensor ada pada kolom Telemetry Terakhir (WIB).`);
+          setText(document.getElementById("history-page-info"), `Halaman ${formatNumber(currentPage)} dari ${formatNumber(pagination.total_pages)}`);
+          setText(document.getElementById("summary-total"), formatNumber(data.summary.total));
+          setText(document.getElementById("summary-online"), formatNumber(data.summary.online));
+          setText(document.getElementById("summary-offline"), formatNumber(data.summary.offline));
+          setText(document.getElementById("table-count"), `${formatNumber(data.summary.total)} perangkat`);
+          setText(refreshStatus, `Polling browser terakhir ${new Date().toLocaleTimeString("en-GB", { timeZone: "Asia/Jakarta" })} WIB. Waktu pembacaan sensor ada pada kolom Telemetry Terakhir (WIB).`);
         } catch (error) {
           if (sequence !== latestRequestId) return;
           if (error.name === "AbortError") {
@@ -441,14 +478,14 @@
             activeRequest = null;
             isNavigating = false;
             updateNavigation();
-            if (!document.hidden) refreshTimer = window.setTimeout(refreshDashboard, refreshInterval);
+            if (!document.hidden && !accessStopped) refreshTimer = window.setTimeout(refreshDashboard, refreshInterval);
           }
         }
       };
 
       // Debounce 300 ms: perubahan beruntun hanya memicu satu fetch terakhir.
       const selectHistory = (filters, page) => {
-        if (document.hidden) return;
+        if (document.hidden || accessStopped) return;
         isNavigating = true;
         window.clearTimeout(refreshTimer);
         window.clearTimeout(navigationTimer);
@@ -470,6 +507,8 @@
       // Setiap perubahan filter kembali ke halaman 1.
       const applyFilters = () => selectHistory(readFilterControls(), 1);
       filterForm.addEventListener("submit", (event) => {
+        // Sesi berakhir: biarkan form GET memuat ulang halaman (server mengarahkan ke login).
+        if (accessStopped) return;
         event.preventDefault();
         applyFilters();
       });
@@ -477,6 +516,7 @@
         control.addEventListener("change", applyFilters);
       });
       resetLink.addEventListener("click", (event) => {
+        if (accessStopped) return;
         event.preventDefault();
         statusSelect.value = defaultFilters.status;
         startDateInput.value = defaultFilters.start_date;
@@ -491,6 +531,7 @@
       });
 
       document.addEventListener("visibilitychange", () => {
+        if (accessStopped) return;
         window.clearTimeout(refreshTimer);
         window.clearTimeout(navigationTimer);
         ++latestRequestId;
